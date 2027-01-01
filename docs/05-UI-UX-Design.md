@@ -1,4 +1,6 @@
 # 05   UI and UX design
+> **Design baseline note:** This planning document describes initial wireframes. For the actual implemented dashboard, see `frontend/src.tsx` and [08-Submission.md](08-Submission.md).
+
 Relay • Device operations • Low-fidelity wireframes and interaction specification
 
 The first question on the dashboard is “Which machine needs my attention?” The next two are “What happened?” and “Who is handling it?” Give those answers priority over charts. These are screen plans, not implemented screens.

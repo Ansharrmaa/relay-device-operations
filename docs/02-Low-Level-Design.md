@@ -1,4 +1,6 @@
 # Real Time Device Operations Platform
+> **Design baseline note:** This planning document describes the initial target architecture. For the actual implemented stack and behavior, see [README.md](../README.md) and [08-Submission.md](08-Submission.md).
+
 ## Low level design • LLD 1.0
 Companion to the HLD and Operations PRD 1.1 • Design only
 

@@ -5,11 +5,18 @@ import './relay.css'
 type Row=Record<string,any>
 type Snapshot={devices:Row[],incidents:Row[],events:Row[],rules:Row[],health:Row,now:number,recent:number,open:number,ack:number}
 const api='/api/v1'
+const tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'local'
 const time=(n:number)=>n?new Date(n).toLocaleTimeString('en-GB'):'—'
 const labels=['Overview','Devices','Events','Rules','Incidents','Health']
-const display=(e:Row)=>e.kind==='smoke_detected'?(e.reading?'Smoke':'Clear'):e.reading+(e.kind==='battery'?'%':'°C')
+const formatValue=(metric:string,value:any)=>{
+ if(value==null)return '—'
+ if(metric==='smoke_detected')return Number(value)>0?'Smoke':'Clear'
+ return value+(metric==='battery'?'%':'°C')
+}
+const display=(e:Row)=>formatValue(e.kind,e.reading)
 async function request(path:string,body?:Row,method=body?'POST':'GET'){
- const r=await fetch(api+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+ const headers:Record<string,string>=body!==undefined?{'Content-Type':'application/json'}:{}
+ const r=await fetch(api+path,{method,headers,body:body!==undefined?JSON.stringify(body):undefined})
  const text=await r.text()
  if(!r.ok){
    let problem:Row={}
@@ -19,51 +26,85 @@ async function request(path:string,body?:Row,method=body?'POST':'GET'){
  }
  return text?JSON.parse(text):null
 }
-function Editor({rule,save,cancel}:{rule:Row,save:(body:Row)=>void,cancel:()=>void}){
+function Editor({rule,devices,save,cancel}:{rule:Row,devices:Row[],save:(body:Row)=>void,cancel:()=>void}){
  const [kind,choose]=useState(rule.kind||'THRESHOLD')
  const [metric,measure]=useState(rule.metric||'temperature')
+ const [target,setTarget]=useState(rule.device||'')
+ const [cmp,setCmp]=useState(rule.comparison||'GT')
+ const [limit,setLimit]=useState(String(rule.threshold??80))
+ const [duration,setDuration]=useState(String(rule.seconds||30))
+ const [recipient,setRecipient]=useState(rule.recipient||'Asha')
+ const scope=target||'all compatible devices'
+ const unit=metric==='temperature'?'°C':'%'
+ const preview=kind==='THRESHOLD'
+   ?`Alert ${recipient||'operator'} when ${scope} reports ${metric} ${cmp==='GT'?'above':'below'} ${limit||'?'}${unit}. A reading of exactly ${limit||'?'}${unit} does not match.`
+   :kind==='NAMED_EVENT'
+   ?`Alert ${recipient||'operator'} when ${scope} reports smoke detected (true).`
+   :`Alert ${recipient||'operator'} when ${scope} has no fresh contact for ${duration||'?'} seconds.`
  return <form onSubmit={e=>{
    e.preventDefault()
    const x=Object.fromEntries(new FormData(e.currentTarget))
-   save({name:x.name,targetDeviceId:x.device||null,recipient:x.recipient,enabled:!!x.enabled,kind,
+   save({name:String(x.name||'').trim(),targetDeviceId:target||null,recipient:recipient.trim(),enabled:!!x.enabled,kind,
     expectedVersion:rule.version,eventType:kind==='THRESHOLD'?metric:kind==='NAMED_EVENT'?'smoke_detected':null,
-    comparison:x.comparison,limit:x.limit!==undefined?Number(x.limit):undefined,durationSeconds:x.duration?Number(x.duration):undefined})
+    comparison:kind==='THRESHOLD'?cmp:undefined,limit:kind==='THRESHOLD'?Number(limit):undefined,durationSeconds:kind==='INACTIVITY'?Number(duration):undefined})
  }}>
  <h3>{rule.name?'Edit rule · version '+rule.version:'Create a rule'}</h3>
  <div className="fields">
  <label>Name<input name="name" required maxLength={100} defaultValue={rule.name}/></label>
- <label>Device<select name="device" defaultValue={rule.device||''}><option value="">All devices</option>{['D1','D2','D3'].map(d=><option key={d}>{d}</option>)}</select></label>
+ <label>Device<select value={target} onChange={e=>setTarget(e.target.value)}><option value="">All devices</option>{devices.map(d=><option key={d.id} value={d.id}>{d.site} · {d.id}</option>)}</select></label>
  <label>Type<select value={kind} onChange={e=>choose(e.target.value)}><option value="THRESHOLD">Threshold</option><option value="NAMED_EVENT">Smoke detected</option><option value="INACTIVITY">No contact</option></select></label>
  {kind==='THRESHOLD'&&<>
  <label>Reading<select value={metric} onChange={e=>measure(e.target.value)}><option value="temperature">Temperature</option><option value="battery">Battery</option></select></label>
- <label>Condition<select name="comparison" defaultValue={rule.comparison||'GT'}><option value="GT">Above</option><option value="LT">Below</option></select></label>
- <label>Limit ({metric==='temperature'?'°C':'%'})<input name="limit" type="number" step=".001" defaultValue={rule.threshold??80} required/></label></>}
- {kind==='INACTIVITY'&&<label>Seconds<input name="duration" type="number" min="1" defaultValue={rule.seconds||30} required/></label>}
- <label>Inbox recipient<input name="recipient" defaultValue={rule.recipient||'Asha'} maxLength={120} required/></label></div>
+ <label>Condition<select value={cmp} onChange={e=>setCmp(e.target.value)}><option value="GT">Above</option><option value="LT">Below</option></select></label>
+ <label>Limit ({unit})<input type="number" step=".001" value={limit} onChange={e=>setLimit(e.target.value)} required/></label></>}
+ {kind==='INACTIVITY'&&<label>Seconds<input type="number" min="1" max="31536000" value={duration} onChange={e=>setDuration(e.target.value)} required/></label>}
+ <label>Inbox recipient<input value={recipient} onChange={e=>setRecipient(e.target.value)} maxLength={120} required/></label></div>
  <label><input type="checkbox" name="enabled" defaultChecked={rule.enabled??true}/> Enabled</label>
+ <p><strong>Preview:</strong> {preview}{!target?' Applies fleet-wide to every compatible device.':''}</p>
  <p>Changes apply to future readings. Existing incidents remain active.</p>
  <button>Save rule</button> <button type="button" className="plain" onClick={cancel}>Cancel</button>
  </form>
+}
+function resolutionWarning(info:Row,now:number){
+ const inc=info?.incident
+ if(!inc || inc.state!=='ACKNOWLEDGED' || inc.kind==='INACTIVITY')return ''
+ const latest=(info.latestReadings||[]).find((r:Row)=>r.kind===inc.metric)
+ if(!latest)return 'No latest reading is available for this metric yet — verify recovery before resolving.'
+ if(now-latest.captured>60000)return `Latest ${inc.metric} reading (${formatValue(inc.metric,latest.reading)}) is older than 60s — verify repair before resolving.`
+ const val=Number(latest.reading)
+ const violating=inc.kind==='NAMED_EVENT'
+   ? val>0
+   : inc.comparison==='GT' ? val>Number(inc.threshold) : val<Number(inc.threshold)
+ return violating?`Warning: latest ${inc.metric} reading (${formatValue(inc.metric,latest.reading)}) still violates this rule. Confirm the repair or note why it is being closed.`:''
 }
 function App(){
  const [data,update]=useState<Snapshot>()
  const [page,go]=useState('Overview'),[device,select]=useState(''),[issue,inspect]=useState<number>()
  const [note,write]=useState(''),[draft,edit]=useState<Row>(),[info,show]=useState<Row>()
- const [error,warn]=useState(''),[busy,lock]=useState(false),[live,online]=useState(false)
+ const [error,warn]=useState(''),[busy,lock]=useState(false),[live,online]=useState(false),[sseUp,setSseUp]=useState(false)
  const [trace,traceId]=useState(''),[state,filter]=useState('')
+ const [historyTick,bumpHistory]=useState(0)
  const connected=useRef(false),seq=useRef(0)
  async function load(){
   const n=++seq.current
   try{
     const snapshot=await request('/overview')
-    if(n===seq.current){update(snapshot);online(connected.current)}
-  }catch{online(false)}
+    if(n===seq.current){update(snapshot);online(true);setSseUp(connected.current)}
+  }catch{online(false);setSseUp(false)}
  }
  useEffect(()=>{
   const s=new EventSource(api+'/stream')
-  s.onopen=()=>{connected.current=true;load()}
-  s.onerror=()=>{connected.current=false;online(false)}
-  s.onmessage=e=>{if(JSON.parse(e.data).changes.length)load()}
+  s.onopen=()=>{connected.current=true;setSseUp(true);load()}
+  s.onerror=()=>{connected.current=false;setSseUp(false)}
+  s.onmessage=e=>{
+    try{
+      const msg=JSON.parse(e.data)
+      if(Array.isArray(msg.changes)&&msg.changes.length){
+        load()
+        bumpHistory(t=>t+1)
+      }
+    }catch{}
+  }
   load()
   const t=setInterval(load,5000)
   return ()=>{s.close();clearInterval(t)}
@@ -77,11 +118,11 @@ function App(){
    let active=true
    const query=new URLSearchParams({deviceId:device,state:page==='Events'?'':state,cursor,limit:'15'})
    request('/history/'+page.toLowerCase()+'?'+query).then(r=>{if(active)put(r)}).catch(e=>{if(active)warn(e.message)})
-   return ()=>{active=false}
- },[page,device,state,cursor,data?.now])
+   // Only auto-refresh page 1 on real change events so older pages stay steady while reading.
+ },[page,device,state,cursor,cursor===''?historyTick:0])
  function reset(){turn([]);put(undefined);show(undefined);traceId('');inspect(undefined)}
  const list=result?.items||[]
- const current=list.find(i=>i.id===issue)
+ const current=list.find(i=>i.id===issue)||data?.incidents.find(i=>i.id===issue)
  useEffect(()=>{
    let active=true
    const path=page==='Events'&&trace?'/events/'+trace:page==='Incidents'&&issue?'/incidents/'+issue:''
@@ -90,28 +131,35 @@ function App(){
  },[page,issue,trace,current?.revision,data?.events.find(e=>e.id===trace)?.status])
  async function command(path:string,body:Row,method='POST'){
    lock(true);warn('')
-   try{await request(path,body,method);edit(undefined);write('')}
+   try{await request(path,body,method);edit(undefined);write('');bumpHistory(t=>t+1)}
    catch(e){warn((e as Error).message)}
    finally{await load();lock(false)}
  }
  function navigate(p:string){go(p);reset();warn('');filter('')}
- function open(i:Row){if(page!=='Incidents')navigate('Incidents');inspect(i.id);write('')}
+ function open(i:Row){
+   if(page!=='Incidents')navigate('Incidents')
+   if(issue!==i.id)write('')
+   inspect(i.id)
+ }
  const overview=page==='Overview'
  const status=(d:Row)=>!d.contact?'Never seen':data!.now-d.contact>=30000?'Offline':'Online'
  const incidents=overview?data?.incidents.filter(i=>(!device||i.device===device)&&i.state!=='RESOLVED')||[]:list
- return <main><header><b>◈ &nbsp; RELAY</b><span>{live?'● Connected':'Reconnecting · read only'} · {time(data?.now||0)}</span></header>
+ const onlineCount=data?data.devices.filter(d=>status(d)==='Online').length:0
+ const offlineCount=data?data.devices.filter(d=>status(d)==='Offline').length:0
+ const neverSeenCount=data?data.devices.filter(d=>status(d)==='Never seen').length:0
+ return <main><header><b>◈ &nbsp; RELAY</b><span>{!live?'Reconnecting · read only':sseUp?'● Connected':'● Connected · polling'} · {time(data?.now||0)} ({tz})</span></header>
  <nav>{labels.map(p=><button key={p} aria-current={p===page?'page':undefined} onClick={()=>navigate(p)}>{p}</button>)}</nav>
  <div className="row title"><div><small>OPERATIONS / {page.toUpperCase()}</small><h1>{overview?'Device operations':page}</h1></div>
  {['Overview','Devices','Events','Incidents'].includes(page)&&<select aria-label="Filter devices" value={device} onChange={e=>{select(e.target.value);reset()}}><option value="">All sites</option>{data?.devices.map(d=><option key={d.id} value={d.id}>{d.site} · {d.id}</option>)}</select>}</div>
- {!live&&<p role="status">{data?'Connection interrupted. Last saved view shown.':'Connecting to the operations API…'}</p>}
+ {!live&&<p role="status">{data?'Connection interrupted. Last saved view shown.':'Connecting to the operations API…'} {!data&&<button type="button" className="plain" onClick={load}>Retry</button>}</p>}
  {error&&<p role="alert">{error}</p>}
  {data&&<>
- {overview&&<div className="stats">{[['Online',data.devices.filter(d=>status(d)==='Online').length+' / '+data.devices.length],['Open',data.open],['Acknowledged',data.ack],['Events · 5 min',data.recent]].map(([k,v])=><article key={k}><small>{k} · fleet</small><h2>{v}</h2></article>)}</div>}
+ {overview&&<div className="stats">{[['Registered',data.devices.length],['Online',onlineCount+' / '+data.devices.length],['Offline',offlineCount],['Never seen',neverSeenCount],['Open',data.open],['Acknowledged',data.ack],['Events · 5 min',data.recent]].map(([k,v])=><article key={k}><small>{k} · fleet</small><h2>{v}</h2></article>)}</div>}
  {(overview||page==='Devices')&&<section><h3>Device status</h3>
  {data.devices.filter(d=>!device||device===d.id).map(d=><div key={d.id} className="row">
  <b>{d.site} · {d.id}</b><span className={status(d)==='Online'?'good':''}>{status(d)} · {time(d.contact)}</span>
- <b>{d.temperature==null?'—':d.temperature+'°C'}</b><span>Measured {time(d.measured)}</span>
- {page==='Devices'&&<span>Battery {d.battery==null?'—':d.battery+'%'} · Smoke {d.smoke==null?'—':d.smoke?'Yes':'No'}</span>}
+ <b>{d.temperature==null?'—':d.temperature+'°C'}</b><span>Temp {time(d.temperatureAt)}</span>
+ {page==='Devices'&&<span>Battery {d.battery==null?'—':d.battery+'%'} ({time(d.batteryAt)}) · Smoke {d.smoke==null?'—':Number(d.smoke)>0?'Yes':'No'} ({time(d.smokeAt)})</span>}
  <button className="plain" onClick={()=>{select(d.id);navigate('Events')}}>History →</button></div>)}</section>}
  {data.health.demo&&overview&&<section><h3>Test a reading · {device||'D1'}</h3><fieldset disabled={!live||busy}>
  {[75,95,96,72].map(value=><button key={value} onClick={()=>command('/events',{eventId:crypto.randomUUID(),deviceId:device||'D1',timestamp:new Date().toISOString(),eventType:'temperature',payload:{value,unit:'C'}})}>Send {value}°C</button>)}</fieldset></section>}
@@ -122,8 +170,9 @@ function App(){
  <div className="row"><b>#{i.id} · {i.device} · {i.name}</b><strong className={i.state==='OPEN'?'hot':''}>{i.state}</strong><span>{i.matches} matches · {i.delivery||'Imported'}</span><button onClick={()=>open(i)}>Inspect</button></div>
  {issue===i.id&&info&&info.incident?.id===i.id&&<article>
  <b>Rule {i.rule_id} v{i.opening_version} · opened {time(i.opened)}</b>
- {info.evidence.map((e:Row)=><p key={e.id}>{time(e.checked)} · {e.reason} · {e.sample?e.reading+' · '+e.sample:'Last contact '+time(e.last_contact)}</p>)}
- {info.actions.map((a:Row)=><p key={a.state}>{time(a.acted)} · {a.actor} · {a.state} · {a.note}</p>)}
+ {info.evidence.map((e:Row)=><p key={e.id}>{time(e.checked)} · {e.reason} · {e.sample?formatValue(e.metric,e.reading)+' · '+e.sample:'Last contact '+time(e.last_contact)}</p>)}
+ {info.actions.map((a:Row)=><p key={a.state}>{time(a.acted)} · {a.actor} · {a.state}{a.note?' · '+a.note:''}</p>)}
+ {(()=>{const w=resolutionWarning(info,data.now);return w?<p role="status" className="hot">{w}</p>:null})()}
  {i.state!=='RESOLVED'&&<fieldset disabled={busy||!live}><input aria-label="Note" placeholder="Optional note" maxLength={500} value={note} onChange={e=>write(e.target.value)}/>
  <button onClick={()=>command('/incidents/'+i.id+(i.state==='OPEN'?'/acknowledge':'/resolve'),{note,expectedRevision:i.revision})}>{i.state==='OPEN'?'Acknowledge':'Confirm resolution'}</button></fieldset>}</article>}</div>)}</section>}
 
@@ -134,16 +183,16 @@ function App(){
  {(overview?data.events.filter(e=>!device||e.device===device).slice(0,6):list).map(e=><div key={e.id} className="row"><span>{new Date(e.received).toLocaleDateString()} · {time(e.received)} {e.replay?'· Replay':''}</span><b>{e.device} · {display(e)}</b><span>{e.reason||e.status}</span><button className="plain" onClick={()=>{if(overview)navigate('Events');traceId(e.id)}}>Trace</button></div>)}</section>}
  {history&&<div className="row"><button disabled={!cursors.length} onClick={()=>{turn(cursors.slice(0,-1));show(undefined);inspect(undefined);traceId('')}}>← Newer</button><span>Page {cursors.length+1}</span><button disabled={!result?.nextCursor} onClick={()=>{turn([...cursors,result!.nextCursor!]);put(undefined);show(undefined);inspect(undefined);traceId('')}}>Older →</button></div>}
  {page==='Rules'&&<section><fieldset disabled={busy||!live} className="stack">
- {draft?<Editor rule={draft} cancel={()=>edit(undefined)} save={body=>command('/rules'+(draft.rule_id?'/'+draft.rule_id:''),body,draft.rule_id?'PATCH':'POST')}/>:<button onClick={()=>edit({})}>+ New rule</button>}
+ {draft?<Editor rule={draft} devices={data.devices} cancel={()=>edit(undefined)} save={body=>command('/rules'+(draft.rule_id?'/'+draft.rule_id:''),body,draft.rule_id?'PATCH':'POST')}/>:<button onClick={()=>edit({})}>+ New rule</button>}
  {data.rules.map(r=><div className="row" key={r.rule_id}><b>{r.name} · v{r.version}</b>
  <span>{r.device||'All devices'} · {r.seconds?r.seconds+'s silent':r.metric+(r.comparison?(r.comparison==='GT'?' > ':' < ')+r.threshold:'')} · {r.recipient}</span>
  <strong>{r.enabled?'Enabled':'Disabled'}</strong><button className="plain" disabled={!!draft} onClick={()=>edit(r)}>Edit</button></div>)}</fieldset></section>}
  {page==='Health'&&<section><h3>Background processing</h3>
  <p>Worker last ran {time(data.health.worker)} · {data.health.waiting} pending · {data.health.failed} failed</p>
  {data.health.demo&&<button disabled={!live||busy} onClick={()=>command('/demo/receiver?enabled='+!data.health.receiver,{})}>{data.health.receiver?'Pause demo inbox':'Restore demo inbox'}</button>}
- <h3>Recent notifications</h3>{data.health.deliveries.map((n:Row)=><div className="row" key={n.incident}><b>Incident #{n.incident} · {n.recipient}</b><span>{n.status} · {n.attempts} attempts</span>{n.error}</div>)}</section>}
+ <h3>Recent notifications</h3>{data.health.deliveries.map((n:Row)=><div className="row" key={n.incident}><b>Incident #{n.incident} · {n.recipient}</b><span>{n.status} · {n.attempts} attempts</span>{n.error}</div>)}
+ {data.health.demo&&<><h3>Demo inbox</h3>{(!data.health.inbox||!data.health.inbox.length)?<p>No delivered inbox messages yet.</p>:data.health.inbox.map((m:Row)=><div className="row" key={m.incident}><b>Incident #{m.incident} · {m.recipient}</b><span>Delivered {time(m.received)}</span></div>)}</>}</section>}
  </>}
  </main>
 }
 createRoot(document.getElementById('root')!).render(<App/>)
-

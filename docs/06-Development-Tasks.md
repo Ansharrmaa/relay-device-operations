@@ -1,4 +1,6 @@
 # 06   Development task breakdown
+> **Design baseline note:** This planning document tracked Milestone 1 tasks. For completed implementation and verification evidence, see [07-Implementation.md](07-Implementation.md) and [08-Submission.md](08-Submission.md).
+
 Appscrip • Relay • Planning baseline after milestone 1
 
 **Start with T01.** Preserve the current demonstration and record its results before changing the database. The first change that needs careful sequencing is support for multiple rules on one device. The current unique active-device constraint would incorrectly merge or block distinct issues.

@@ -20,7 +20,9 @@ class History {
               @RequestParam(defaultValue="25") int limit) {
         boolean events=collection.equals("events");
         if(!events && !collection.equals("incidents"))throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        if(limit<1||limit>100||!deviceId.matches("D[123]|")||
+        if(limit<1||limit>100||
+           (!deviceId.isEmpty() && (!deviceId.matches("[a-zA-Z0-9_-]{1,40}") ||
+               db.queryForObject("SELECT COUNT(*) FROM fleet WHERE id=?",Long.class,deviceId)==0))||
            (!state.isEmpty() && (events || !Set.of("OPEN","ACKNOWLEDGED","RESOLVED").contains(state))))
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Check device, state and limit (1–100).");
         String time=events?"received":"opened";
@@ -35,7 +37,7 @@ class History {
         if(!state.isEmpty()){sql+=" AND c.state=?";values.add(state);}
         if(!cursor.isEmpty()){
             try{
-                if(!cursor.matches("[0-9]{1,19}:[a-zA-Z0-9-]{1,40}"))throw new NumberFormatException();
+                if(!cursor.matches("[0-9]{1,19}:[a-zA-Z0-9_-]{1,40}"))throw new NumberFormatException();
                 var parts=cursor.split(":");
                 sql+=" AND (c."+time+",c.id)<(?,?)";
                 values.add(Long.parseLong(parts[0]));

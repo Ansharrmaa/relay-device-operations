@@ -3,11 +3,15 @@ package local.appscrip;
 import java.util.*;
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.*;
 import java.io.IOException;
+import jakarta.annotation.PreDestroy;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -15,16 +19,46 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @RestController
 @RequestMapping("/api/v1")
 public class Api {
+    private static final Logger log = LoggerFactory.getLogger(Api.class);
+    private static final BigDecimal MAX_MAGNITUDE = new BigDecimal("10000000");
+    private static final int MAX_INACTIVITY_SECONDS = 365 * 24 * 60 * 60;
+    private static final long SSE_TIMEOUT_MS = 120_000L;
+    private static final long CHANGE_LOG_RETENTION_MS = 24L * 60 * 60 * 1000;
+
     private final JdbcTemplate db;
+    private final TransactionTemplate tx;
     private final Worker worker;
     private final List<SseEmitter> clients=new CopyOnWriteArrayList<>();
+    private final ScheduledExecutorService sseExecutor = Executors.newSingleThreadScheduledExecutor(r->{
+        var t=new Thread(r,"sse-publisher");
+        t.setDaemon(true);
+        return t;
+    });
+    private volatile long lastPrune;
+
     @Value("${ops.demo}") boolean demo;
-    Api(JdbcTemplate db,Worker worker){this.db=db;this.worker=worker;}
+
+    Api(JdbcTemplate db,TransactionTemplate tx,Worker worker){
+        this.db=db;
+        this.tx=tx;
+        this.worker=worker;
+        this.sseExecutor.scheduleWithFixedDelay(this::publishSafe,1000,1000,TimeUnit.MILLISECONDS);
+    }
+
+    @PreDestroy
+    void shutdown(){
+        sseExecutor.shutdownNow();
+        for(var c:clients){
+            try{c.complete();}catch(Exception ignored){}
+        }
+        clients.clear();
+    }
+
     long now(){return System.currentTimeMillis();}
     void check(boolean ok,String message){
         if(!ok)throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,message);
@@ -34,11 +68,25 @@ public class Api {
         if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Record not found");
         return rows.getFirst();
     }
-    record Sample(@NotNull @Pattern(regexp="[a-zA-Z0-9-]{1,40}") String eventId,
-        @NotNull @Pattern(regexp="D[123]") String deviceId,@NotNull Instant timestamp,
+    private BigDecimal parseReading(Object raw){
+        check(raw instanceof Number,"Check type, numeric value and unit");
+        if(raw instanceof Double d) check(Double.isFinite(d),"Measurement must be finite");
+        if(raw instanceof Float f) check(Float.isFinite(f),"Measurement must be finite");
+        BigDecimal value;
+        try{
+            value=new BigDecimal(raw.toString());
+        }catch(NumberFormatException ex){
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Measurement must be a finite number");
+        }
+        check(value.stripTrailingZeros().scale()<=3 && value.abs().compareTo(MAX_MAGNITUDE)<0,"Measurement outside precision");
+        return value;
+    }
+
+    record Sample(@NotNull @Pattern(regexp="[a-zA-Z0-9_-]{1,40}") String eventId,
+        @NotNull @Pattern(regexp="[a-zA-Z0-9_-]{1,40}") String deviceId,@NotNull Instant timestamp,
         @NotNull String eventType,@NotNull Map<String,Object> payload,boolean replay){}
+
     @PostMapping("/events")
-    @Transactional
     ResponseEntity<?> accept(@Valid @RequestBody Sample s){
         var data=s.payload();
         BigDecimal value;
@@ -47,11 +95,26 @@ public class Api {
             value=(boolean)data.get("detected")?BigDecimal.ONE:BigDecimal.ZERO;
         }else{
             String unit=switch(s.eventType){case "temperature"->"C";case "battery"->"%";default->"";};
-            check(!unit.isEmpty() && data.size()==2 && unit.equals(data.get("unit")) && data.get("value") instanceof Number,"Check type, numeric value and unit");
-            value=new BigDecimal(data.get("value").toString());
-            check(value.scale()<=3 && value.abs().doubleValue()<10000000,"Measurement outside precision");
-            if(unit.equals("%"))check(value.signum()>=0 && value.doubleValue()<=100,"Battery must be 0 to 100");
+            check(!unit.isEmpty() && data.size()==2 && unit.equals(data.get("unit")),"Check type, numeric value and unit");
+            value=parseReading(data.get("value"));
+            if(unit.equals("%"))check(value.signum()>=0 && value.compareTo(BigDecimal.valueOf(100))<=0,"Battery must be 0 to 100");
         }
+        // Retry transient InnoDB deadlocks with a fresh transaction each attempt.
+        for(int attempt=1;;attempt++){
+            try{
+                return tx.execute(status->ingest(s,value));
+            }catch(CannotAcquireLockException ex){
+                if(attempt>=3) throw ex;
+                log.warn("Retrying ingestion after lock contention event={} device={} attempt={}",s.eventId,s.deviceId,attempt);
+                try{Thread.sleep(attempt*25L);}catch(InterruptedException ie){
+                    Thread.currentThread().interrupt();
+                    throw ex;
+                }
+            }
+        }
+    }
+
+    private ResponseEntity<?> ingest(Sample s,BigDecimal value){
         one("SELECT id FROM fleet WHERE id=? FOR UPDATE",s.deviceId);
         long t=now(), cap=s.timestamp.toEpochMilli();
         check(cap>0 && cap<=t+60000,"Invalid capture time");
@@ -65,10 +128,12 @@ public class Api {
                 throw new ResponseStatusException(HttpStatus.CONFLICT,"ID reused with different data");
             return ResponseEntity.ok(Map.of("eventId",s.eventId,"duplicate",true,"processingStatus",old.get("status"),"receivedAt",old.get("received")));
         }
-        if(!s.replay && t-cap<=10000)db.update("UPDATE fleet SET contact=?,revision=revision+1 WHERE id=?",t,s.deviceId);
+        if(!s.replay && t-cap<=10000)
+            db.update("UPDATE fleet SET contact=GREATEST(COALESCE(contact,0),?),revision=revision+1 WHERE id=?",t,s.deviceId);
         worker.change("event.received",s.eventId);
         return ResponseEntity.accepted().body(Map.of("eventId",s.eventId,"duplicate",false,"processingStatus","PENDING","receivedAt",t));
     }
+
     @PostMapping("/devices/{id}/heartbeat")
     @Transactional
     Object heartbeat(@PathVariable String id){
@@ -92,6 +157,7 @@ public class Api {
     @PatchMapping("/rules/{id}")
     @Transactional
     Object edit(@PathVariable long id,@Valid @RequestBody Rule r){
+        check(r.expectedVersion!=null,"expectedVersion is required");
         one("SELECT id FROM rules WHERE id=? FOR UPDATE",id);
         var current=one("SELECT version FROM rule_versions WHERE rule_id=? AND ends IS NULL FOR UPDATE",id);
         if(!current.get("version").equals(r.expectedVersion))
@@ -99,7 +165,10 @@ public class Api {
         return save(id,r.expectedVersion+1,r);
     }
     Object save(long id,int version,Rule r){
-        if(r.targetDeviceId!=null)one("SELECT id FROM fleet WHERE id=?",r.targetDeviceId);
+        String target=r.targetDeviceId==null||r.targetDeviceId.isBlank()?null:r.targetDeviceId.trim();
+        String name=r.name.trim(), recipient=r.recipient.trim();
+        check(!name.isEmpty() && !recipient.isEmpty(),"Name and recipient are required");
+        if(target!=null)one("SELECT id FROM fleet WHERE id=?",target);
         boolean threshold=r.kind.equals("THRESHOLD"), silent=r.kind.equals("INACTIVITY");
         check(threshold||silent||r.kind.equals("NAMED_EVENT"),"Unknown rule type");
         if(threshold){
@@ -107,13 +176,13 @@ public class Api {
                 ("LT".equals(r.comparison)||"GT".equals(r.comparison)) && r.limit!=null && r.durationSeconds==null,"Invalid threshold");
         }else{
             check(r.limit==null && r.comparison==null,"Remove threshold fields");
-            check(silent?r.durationSeconds!=null && r.durationSeconds>0 && r.eventType==null:
+            check(silent?r.durationSeconds!=null && r.durationSeconds>0 && r.durationSeconds<=MAX_INACTIVITY_SECONDS && r.eventType==null:
                 "smoke_detected".equals(r.eventType)&&r.durationSeconds==null,"Invalid duration or event type");
         }
         long t=now();
         db.update("UPDATE rule_versions SET ends=? WHERE rule_id=? AND ends IS NULL",t,id);
-        db.update("INSERT INTO rule_versions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL)",id,version,r.name,r.targetDeviceId,
-            r.kind,r.eventType,r.comparison,r.limit,r.durationSeconds,r.recipient,r.enabled,t);
+        db.update("INSERT INTO rule_versions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL)",id,version,name,target,
+            r.kind,r.eventType,r.comparison,r.limit,r.durationSeconds,recipient,r.enabled,t);
         worker.change("rule.updated",id);
         return one("SELECT * FROM rule_versions WHERE rule_id=? AND version=?",id,version);
     }
@@ -144,8 +213,11 @@ public class Api {
         return db.queryForList("""
           SELECT f.*,MAX(s.captured) measured,
           MAX(IF(s.kind='temperature',s.reading,NULL)) temperature,
+          MAX(IF(s.kind='temperature',s.captured,NULL)) temperatureAt,
           MAX(IF(s.kind='battery',s.reading,NULL)) battery,
-          MAX(IF(s.kind='smoke_detected',s.reading,NULL)) smoke
+          MAX(IF(s.kind='battery',s.captured,NULL)) batteryAt,
+          MAX(IF(s.kind='smoke_detected',s.reading,NULL)) smoke,
+          MAX(IF(s.kind='smoke_detected',s.captured,NULL)) smokeAt
           FROM fleet f LEFT JOIN latest_readings l ON f.id=l.device
           LEFT JOIN samples s ON s.id=l.sample GROUP BY f.id ORDER BY f.id
           """);
@@ -164,7 +236,7 @@ public class Api {
     @GetMapping("/incidents")
     Object incidents(){
         return db.queryForList("""
-            SELECT c.*,r.name,n.status delivery,n.error,
+            SELECT c.*,r.name,r.kind,r.metric,r.comparison,r.threshold,n.status delivery,n.error,
             (SELECT COUNT(*) FROM links WHERE incident=c.id) matches
             FROM cases_log c JOIN rule_versions r ON r.rule_id=c.rule_id AND r.version=c.opening_version
             LEFT JOIN notifications n ON n.incident=c.id ORDER BY c.resolved IS NULL DESC,c.id DESC LIMIT 100
@@ -172,11 +244,20 @@ public class Api {
     }
     @GetMapping("/incidents/{id}/evidence")
     Object evidence(@PathVariable long id){
-        return db.queryForList("SELECT d.*,s.reading FROM links l JOIN decisions d ON d.id=l.decision LEFT JOIN samples s ON s.id=d.sample WHERE incident=? ORDER BY d.id DESC LIMIT 100",id);
+        return db.queryForList("SELECT d.*,s.reading,s.kind metric FROM links l JOIN decisions d ON d.id=l.decision LEFT JOIN samples s ON s.id=d.sample WHERE incident=? ORDER BY d.id DESC LIMIT 100",id);
     }
     @GetMapping("/incidents/{id}")
-    Object incident(@PathVariable long id){return Map.of("incident",one("SELECT * FROM cases_log WHERE id=?",id),
-        "evidence",evidence(id),"actions",db.queryForList("SELECT * FROM actions WHERE incident=? ORDER BY acted",id));}
+    Object incident(@PathVariable long id){
+        var inc=one("""
+            SELECT c.*,r.name,r.kind,r.metric,r.comparison,r.threshold,r.seconds
+            FROM cases_log c JOIN rule_versions r ON r.rule_id=c.rule_id AND r.version=c.opening_version
+            WHERE c.id=?
+            """,id);
+        var latest=db.queryForList("SELECT s.* FROM latest_readings l JOIN samples s ON s.id=l.sample WHERE l.device=?",inc.get("device"));
+        return Map.of("incident",inc,"evidence",evidence(id),
+            "actions",db.queryForList("SELECT * FROM actions WHERE incident=? ORDER BY acted",id),
+            "latestReadings",latest);
+    }
     @GetMapping("/overview")
     @Transactional(readOnly=true)
     Object overview(){
@@ -187,34 +268,58 @@ public class Api {
             "health",health());
     }
     @GetMapping("/operations")
-    Object health(){return Map.of("worker",worker.lastRun,"receiver",worker.receiver,"demo",demo,
-        "waiting",db.queryForObject("SELECT COUNT(*) FROM samples WHERE status='PENDING'",Long.class),
-        "failed",db.queryForObject("SELECT COUNT(*) FROM samples WHERE status='FAILED'",Long.class),
-        "deliveries",db.queryForList("SELECT * FROM notifications ORDER BY incident DESC LIMIT 10"));}
+    Object health(){
+        Map<String,Object> res=new LinkedHashMap<>();
+        res.put("worker",worker.lastRun);
+        res.put("receiver",worker.receiver);
+        res.put("demo",demo);
+        res.put("waiting",db.queryForObject("SELECT COUNT(*) FROM samples WHERE status='PENDING'",Long.class));
+        res.put("failed",db.queryForObject("SELECT COUNT(*) FROM samples WHERE status='FAILED'",Long.class));
+        res.put("deliveries",db.queryForList("SELECT * FROM notifications ORDER BY incident DESC LIMIT 10"));
+        if(demo) res.put("inbox",db.queryForList("SELECT * FROM demo_inbox ORDER BY incident DESC LIMIT 10"));
+        return res;
+    }
     @PostMapping("/demo/receiver")
-    void receiver(@RequestParam boolean enabled){
+    Object receiver(@RequestParam boolean enabled){
         if(!demo)throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         worker.receiver=enabled;
+        log.info("Demo receiver set enabled={}",enabled);
+        return Map.of("receiver",enabled);
     }
     @GetMapping("/stream")
     SseEmitter stream(){
-        var client=new SseEmitter(0L);
+        var client=new SseEmitter(SSE_TIMEOUT_MS);
         clients.add(client);
         client.onCompletion(()->clients.remove(client));
         client.onError(e->clients.remove(client));
         client.onTimeout(()->clients.remove(client));
         return client;
     }
-    @Scheduled(fixedDelay=1000)
-    void publish(){
+    private void publishSafe(){
+        try{publish();}
+        catch(RuntimeException ex){log.warn("SSE publish tick failed: {}",ex.getMessage());}
+    }
+    private void publish(){
+        long t=now();
+        if(t-lastPrune>60_000L){
+            lastPrune=t;
+            db.update("DELETE FROM change_log WHERE published=true AND created<? LIMIT 1000",t-CHANGE_LOG_RETENTION_MS);
+        }
         var changes=db.queryForList("SELECT * FROM change_log WHERE published=false ORDER BY id LIMIT 500");
         if(changes.isEmpty() && clients.isEmpty())return;
+        // Coalesce large backlogs into a compact refresh signal so reconnecting browsers do not storm the API.
+        List<?> payload=changes.size()>=500
+            ? List.of(Map.of("kind","snapshot.refresh","entity","all","created",t))
+            : changes;
+        var eventData=Map.of("changes",payload,"now",t);
         for(var client:clients){
-            try{client.send(SseEmitter.event().data(Map.of("changes",changes,"now",now())));}
+            try{client.send(SseEmitter.event().data(eventData));}
             catch(IOException|IllegalStateException e){clients.remove(client);}
         }
-        if(!changes.isEmpty())db.batchUpdate("UPDATE change_log SET published=true WHERE id=?",
-            changes.stream().map(c->new Object[]{c.get("id")}).toList());
+        if(!changes.isEmpty()){
+            db.batchUpdate("UPDATE change_log SET published=true WHERE id=?",
+                changes.stream().map(c->new Object[]{c.get("id")}).toList());
+        }
     }
 }
 
@@ -226,7 +331,10 @@ class Probes {
     Object live(){return Map.of("status","UP");}
     @GetMapping("/actuator/health/readiness")
     Object ready(){
-        try{db.queryForObject("SELECT COUNT(*) FROM install_history",Long.class);return live();}
-        catch(Exception e){throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);}
+        try{
+            Long count=db.queryForObject("SELECT COUNT(*) FROM install_history WHERE version=2",Long.class);
+            if(count==null || count<1) throw new IllegalStateException("Schema not initialized");
+            return live();
+        }catch(Exception e){throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Database not ready");}
     }
 }

@@ -1,4 +1,6 @@
 # 04   Detailed API design
+> **Design baseline note:** This planning document describes the initial target contract. For the actual implemented endpoints and payload formats, see [08-Submission.md](08-Submission.md).
+
 Appscrip • Relay device operations • Proposed contract 1.0 • Companion to database design 03
 
 An API is an agreement between two programs. The simulator asks the backend to store a reading. The browser asks what happened. Both need to know what counts as success, when to retry and where to find the result.

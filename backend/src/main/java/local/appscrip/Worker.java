@@ -7,10 +7,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 @Component
 class Worker {
+    private static final Logger log = LoggerFactory.getLogger(Worker.class);
     final JdbcTemplate db;
     final TransactionTemplate tx;
     @Value("${ops.worker}") boolean enabled;
@@ -23,8 +25,11 @@ class Worker {
     }
     long key(){return db.queryForObject("SELECT LAST_INSERT_ID()",Long.class);}
     long retry(int attempts){return now()+switch(attempts){case 0->1000;case 1->5000;default->30000;};}
+    private static String truncate(String text){
+        return text.length()<=250?text:text.substring(0,250);
+    }
 
-    // Each short transaction owns the pending row. A crash releases its lock and rolls back all effects.
+    // Each short transaction owns the device row before the sample row to match Api.accept lock order.
     @Scheduled(fixedDelay=300,initialDelay=1500)
     void process(){
         if(!enabled)return;
@@ -32,18 +37,31 @@ class Worker {
         var batch=db.queryForList("SELECT id,attempts,device FROM samples WHERE status='PENDING' AND due<=? ORDER BY received,id LIMIT 32",now());
         for(var item:batch){
             Object id=item.get("id");
-            try{tx.executeWithoutResult(s->evaluate(id,(String)item.get("device")));}
+            String device=(String)item.get("device");
+            try{tx.executeWithoutResult(s->evaluate(id,device));}
             catch(RuntimeException ex){
-                LoggerFactory.getLogger(Worker.class).error("Processing failed for {}",id,ex);
-                int n=(int)item.get("attempts");
-                db.update("UPDATE samples SET reason='Processing error',attempts=attempts+1,status=?,due=? WHERE id=? AND status='PENDING'",
-                    n>=3?"FAILED":"PENDING",retry(n),id);
+                log.error("Processing failed event={} device={}",id,device,ex);
+                String summary=truncate(ex.getClass().getSimpleName()+": "+Objects.toString(ex.getMessage(),"Processing error"));
+                try{
+                    tx.executeWithoutResult(s->{
+                        // Consistent fleet -> samples lock order prevents AB-BA deadlocks with Api.accept.
+                        db.queryForList("SELECT id FROM fleet WHERE id=? FOR UPDATE",device);
+                        var row=db.queryForList("SELECT attempts FROM samples WHERE id=? AND status='PENDING' FOR UPDATE",id);
+                        if(row.isEmpty())return;
+                        int n=(int)row.getFirst().get("attempts");
+                        boolean terminal=n>=3;
+                        db.update("UPDATE samples SET reason=?,attempts=attempts+1,status=?,due=? WHERE id=? AND status='PENDING'",
+                            summary,terminal?"FAILED":"PENDING",terminal?0L:retry(n),id);
+                    });
+                }catch(RuntimeException secondary){
+                    log.error("Failed to record retry state event={} device={}",id,device,secondary);
+                }
             }
         }
     }
 
     void evaluate(Object id,String device){
-        db.queryForMap("SELECT * FROM fleet WHERE id=? FOR UPDATE",device);
+        db.queryForMap("SELECT id FROM fleet WHERE id=? FOR UPDATE",device);
         var pending=db.queryForList("SELECT * FROM samples WHERE id=? AND status='PENDING' FOR UPDATE",id);
         if(pending.isEmpty())return;
         var event=pending.getFirst();
@@ -63,14 +81,24 @@ class Worker {
                 """,kind,device,received,received);
             for(var r:rules){
                 BigDecimal value=(BigDecimal)event.get("reading");
-                boolean match="NAMED_EVENT".equals(r.get("kind"))?value.signum()>0:
-                    value.compareTo((BigDecimal)r.get("threshold"))==("GT".equals(r.get("comparison"))?1:-1);
+                boolean match;
+                if("NAMED_EVENT".equals(r.get("kind"))){
+                    match=value.signum()>0;
+                }else{
+                    BigDecimal threshold=(BigDecimal)r.get("threshold");
+                    String cmp=(String)r.get("comparison");
+                    if(threshold==null || (!"GT".equals(cmp) && !"LT".equals(cmp))){
+                        log.warn("Skipping invalid rule rule={} version={} device={}",r.get("rule_id"),r.get("version"),device);
+                        continue;
+                    }
+                    match=value.compareTo(threshold)==("GT".equals(cmp)?1:-1);
+                }
                 reasons.add(decide(device,id,received,r,match,null));
             }
         }
         if(reasons.isEmpty())reasons.add("No applicable rule");
-        String result=String.join(", ",reasons);
-        db.update("UPDATE samples SET attempts=attempts+1,processed=?,status='COMPLETED',reason=? WHERE id=?",now(),result.substring(0,Math.min(250,result.length())),id);
+        String result=truncate(String.join(", ",reasons));
+        db.update("UPDATE samples SET attempts=attempts+1,processed=?,status='COMPLETED',reason=? WHERE id=?",now(),result,id);
         change("event.processed",id);
     }
 
@@ -81,8 +109,9 @@ class Worker {
         if(match){
             boolean closed=db.queryForObject("SELECT COUNT(*) FROM cases_log WHERE device=? AND rule_id=? AND resolved>=?",Long.class,device,rid,receipt)>0;
             var active=db.queryForList("SELECT incident FROM active_incidents WHERE device=? AND rule_id=? FOR UPDATE",Long.class,device,rid);
-            if(closed)result="Suppressed after closure";
-            else if(active.isEmpty()){
+            if(closed){
+                result="Suppressed after closure";
+            }else if(active.isEmpty()){
                 db.update("INSERT INTO cases_log(device,rule_id,opening_version,opened) VALUES(?,?,?,?)",device,rid,version,now());
                 incident=key();
                 db.update("INSERT INTO active_incidents VALUES(?,?,?)",device,rid,incident);
@@ -93,6 +122,7 @@ class Worker {
                 db.update("UPDATE cases_log SET revision=revision+1 WHERE id=?",incident);
                 result="Grouped";
             }
+            log.info("Decision event={} device={} rule={} version={} outcome={} incident={}",sample,device,rid,version,result,incident);
         }
         db.update("INSERT INTO decisions(device,sample,rule_id,version,reason,checked,last_contact) VALUES(?,?,?,?,?,?,?)",
             device,sample,rid,version,result,now(),contact);
@@ -109,6 +139,7 @@ class Worker {
         for(String id:db.queryForList("SELECT id FROM fleet WHERE contact IS NOT NULL",String.class)){
             tx.executeWithoutResult(s->{
                 Long contact=db.queryForObject("SELECT contact FROM fleet WHERE id=? FOR UPDATE",Long.class,id);
+                if(contact==null)return;
                 var rules=db.queryForList("""
                     SELECT * FROM rule_versions WHERE ends IS NULL AND enabled=true AND kind='INACTIVITY'
                     AND (device IS NULL OR device=?) AND seconds*1000<=?
@@ -126,18 +157,34 @@ class Worker {
     @Scheduled(fixedDelay=500,initialDelay=2000)
     void notifyInbox(){
         if(!enabled)return;
-        tx.executeWithoutResult(s->{
-            var jobs=db.queryForList("SELECT * FROM notifications WHERE status='PENDING' AND due<=? LIMIT 20 FOR UPDATE SKIP LOCKED",now());
-            for(var job:jobs){
-                Object id=job.get("incident");
-                int n=(int)job.get("attempts");
-                if(receiver){
-                    db.update("INSERT IGNORE INTO demo_inbox VALUES(?,?,?)",id,job.get("recipient"),now());
-                    db.update("UPDATE notifications SET status='DELIVERED',delivered=?,attempts=attempts+1,error=NULL WHERE incident=?",now(),id);
-                }else db.update("UPDATE notifications SET status=?,error='Receiver paused',attempts=attempts+1,due=? WHERE incident=?",n>=3?"FAILED":"PENDING",retry(n),id);
-                change("notification.updated",id);
+        var ids=db.queryForList(
+            "SELECT incident FROM notifications WHERE status='PENDING' AND due<=? ORDER BY due,incident LIMIT 20",
+            Long.class,now());
+        // Process each notification in its own short transaction so one failure never rolls back others.
+        for(Long id:ids){
+            try{
+                tx.executeWithoutResult(s->{
+                    var rows=db.queryForList(
+                        "SELECT * FROM notifications WHERE incident=? AND status='PENDING' AND due<=? FOR UPDATE SKIP LOCKED",
+                        id,now());
+                    if(rows.isEmpty())return;
+                    var job=rows.getFirst();
+                    int n=(int)job.get("attempts");
+                    if(receiver){
+                        db.update("INSERT IGNORE INTO demo_inbox VALUES(?,?,?)",id,job.get("recipient"),now());
+                        db.update("UPDATE notifications SET status='DELIVERED',delivered=?,attempts=attempts+1,due=0,error=NULL WHERE incident=?",now(),id);
+                        log.info("Notification delivered incident={} attempt={}",id,n+1);
+                    }else{
+                        boolean terminal=n>=3;
+                        db.update("UPDATE notifications SET status=?,error='Receiver paused',attempts=attempts+1,due=? WHERE incident=?",
+                            terminal?"FAILED":"PENDING",terminal?0L:retry(n),id);
+                        log.warn("Notification deferred incident={} attempt={} status={}",id,n+1,terminal?"FAILED":"PENDING");
+                    }
+                    change("notification.updated",id);
+                });
+            }catch(RuntimeException ex){
+                log.error("Notification processing error incident={}",id,ex);
             }
-        });
+        }
     }
 }
-

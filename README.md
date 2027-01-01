@@ -20,7 +20,13 @@ Use JDK 21+, Maven 3.9, Node 22 and MySQL Server 8. The included MySQL launcher 
 ## Independent deployment
 Docker Engine and Compose were tested on Ubuntu in WSL 2. From Windows PowerShell in this project run .\docker-local.ps1 up for the first build. Open http://127.0.0.1:5183/ and use port 8106 for the API. The launcher uses its own Compose project, credentials and MySQL volume, so the native setup above can run independently. See docs/10-Docker.md for lifecycle commands and verification.
 
-For other Docker hosts set OPS_PASSWORD to a private value and run docker compose up --build. The default configuration uses ports 5173 and 8096 and disables demo controls. Override UI_PORT and API_PORT to avoid conflicts. Use docker compose down to stop without deleting the volume.
+For other Docker hosts (macOS / Linux / Windows), copy `.env.example` to `.env`, set `OPS_PASSWORD` to a strong private value (keep `OPS_DEMO=false` outside local demos), and run:
+
+```sh
+docker compose --env-file .env up --build
+```
+
+The default configuration uses ports `5173` and `8096`, waits until backend readiness passes before starting nginx, and disables demo controls. Override `UI_PORT` and `API_PORT` in `.env` to avoid conflicts. Use `docker compose down` to stop without deleting the volume.
 
 ## Upgrade and recovery
 The original four tables stay untouched. On initial startup in an existing database, the new schema imports devices, readings, cases and evidence in one transaction. install_history records successful import. Old and new applications must not write concurrently. Archive the database before the first upgrade. Rehearse restore on another instance. A rollback to old tables lacks new readings, so export new data and reconcile before rolling back. A fresh empty database gets the same three devices and an 80°C default rule.

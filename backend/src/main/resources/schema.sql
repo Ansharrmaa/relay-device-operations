@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS samples(
  kind varchar(32) NOT NULL, reading decimal(10,3) NOT NULL, captured bigint NOT NULL,
  received bigint NOT NULL, replay boolean NOT NULL, status varchar(20) default 'PENDING',
  attempts int default 0,due bigint default 0, reason varchar(250), processed bigint,
- FOREIGN KEY(device) REFERENCES fleet(id), INDEX(status,due), INDEX(received,id),INDEX(device,captured)
+ FOREIGN KEY(device) REFERENCES fleet(id), INDEX(status,due), INDEX(received,id),INDEX(device,captured),INDEX(device,received,id)
 ) DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS latest_readings(
  device varchar(40),kind varchar(32),sample varchar(40) COLLATE utf8mb4_bin NOT NULL,
@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS cases_log(
  id bigint AUTO_INCREMENT PRIMARY KEY,device varchar(40) NOT NULL,rule_id bigint NOT NULL,
  opening_version int NOT NULL,state varchar(16) default 'OPEN',opened bigint,acknowledged bigint,
  resolved bigint, revision bigint default 1, FOREIGN KEY(device) REFERENCES fleet(id),
- FOREIGN KEY(rule_id,opening_version) REFERENCES rule_versions(rule_id,version),INDEX(device,rule_id,resolved));
+ FOREIGN KEY(rule_id,opening_version) REFERENCES rule_versions(rule_id,version),INDEX(device,rule_id,resolved),INDEX(state),INDEX(opened,id));
 CREATE TABLE IF NOT EXISTS active_incidents(
  device varchar(40),rule_id bigint,incident bigint UNIQUE,PRIMARY KEY(device,rule_id),
  FOREIGN KEY(incident) REFERENCES cases_log(id),FOREIGN KEY(rule_id) REFERENCES rules(id),FOREIGN KEY(device) REFERENCES fleet(id));

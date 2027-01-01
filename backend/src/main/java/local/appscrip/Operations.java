@@ -13,14 +13,28 @@ public class Operations implements ApplicationRunner {
     private final JdbcTemplate db;
     Operations(JdbcTemplate db){this.db=db;}
 
+    private void ensureIndex(String table, String name, String columns){
+        var found=db.queryForObject(
+            "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=database() AND table_name=? AND index_name=?",
+            Long.class, table, name);
+        if(found==null || found==0){
+            db.execute("CREATE INDEX "+name+" ON "+table+"("+columns+")");
+        }
+    }
+
     @Transactional
     public void run(ApplicationArguments args){
-        if(!db.queryForList("SELECT * FROM install_history WHERE version=2").isEmpty()) return;
+        ensureIndex("samples","idx_samples_device_received_id","device,received,id");
+        ensureIndex("cases_log","idx_cases_state","state");
+        ensureIndex("cases_log","idx_cases_opened_id","opened,id");
+        if(!db.queryForList("SELECT 1 FROM install_history WHERE version=2").isEmpty()) return;
         db.update("INSERT INTO install_history VALUES(2,?)",System.currentTimeMillis());
-        db.update("INSERT INTO rules VALUES(1,0)");
-        db.update("INSERT INTO rule_versions VALUES(1,1,'High temperature',NULL,'THRESHOLD','temperature','GT',80,NULL,'Asha',true,0,NULL)");
+        if(db.queryForObject("SELECT COUNT(*) FROM rules WHERE id=1",Long.class)==0){
+            db.update("INSERT INTO rules VALUES(1,0)");
+            db.update("INSERT INTO rule_versions VALUES(1,1,'High temperature',NULL,'THRESHOLD','temperature','GT',80,NULL,'Asha',true,0,NULL)");
+        }
         if(db.queryForList("SELECT 1 FROM information_schema.tables WHERE table_schema=database() AND table_name='devices'").isEmpty()){
-            db.update("INSERT INTO fleet(id,site) VALUES ('D1','Delhi'),('D2','Mumbai'),('D3','Pune')");
+            db.update("INSERT IGNORE INTO fleet(id,site) VALUES ('D1','Delhi'),('D2','Mumbai'),('D3','Pune')");
             return;
         }
         db.update("INSERT INTO fleet(id,site,contact) SELECT id,site,last_contact FROM devices");

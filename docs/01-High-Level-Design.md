@@ -1,4 +1,6 @@
 # Real Time Device Operations Platform
+> **Design baseline note:** This planning document describes the initial target architecture. For the actual implemented stack (Spring JDBC, `schema.sql`, Docker Compose, API contracts, and test evidence), see [README.md](../README.md) and [08-Submission.md](08-Submission.md).
+
 ## High level design • HLD 1.0
 Design review copy • Java 21, Spring Boot, MySQL 8.4 and React • Companion to Operations PRD 1.1
 

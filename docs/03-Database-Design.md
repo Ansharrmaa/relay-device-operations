@@ -1,4 +1,6 @@
 # Device operations database design
+> **Design baseline note:** This planning document describes the initial target schema. For the actual implemented tables (`fleet`, `samples`, `cases_log`, `links`, etc.), see `backend/src/main/resources/schema.sql` and [08-Submission.md](08-Submission.md).
+
 MySQL 8.4 • InnoDB • Design review 1.0 • Companion to the PRD, HLD and LLD
 
 **Start here.** D1 sends 95°C and then 96°C. Asha needs to see two readings, one problem and one opening alert. The database must preserve those different counts even after a retry or restart. This guide traces them through 13 tables. No database has been created.
