@@ -21,6 +21,7 @@ public class Simulator {
     final Map<String, Integer> serverErrorCounts = new ConcurrentHashMap<>();
     volatile boolean online = true;
     volatile boolean wasOffline = false;
+    volatile boolean needsReconnectHeartbeat = false;
 
     Simulator(String id) throws Exception {
         device = id;
@@ -102,6 +103,14 @@ public class Simulator {
     void drain() throws Exception {
         if (!online || !draining.compareAndSet(false, true)) return;
         try {
+            if (needsReconnectHeartbeat) {
+                int hbStatus = post("/devices/" + device + "/heartbeat", "");
+                if (hbStatus != 200) {
+                    System.err.println(device + " reconnect heartbeat failed (HTTP " + hbStatus + "); deferring replay");
+                    return;
+                }
+                needsReconnectHeartbeat = false;
+            }
             List<Path> pending;
             synchronized (fileLock) {
                 try (var files = Files.list(folder)) {
@@ -171,13 +180,10 @@ public class Simulator {
                 case "off" -> {
                     online = false;
                     wasOffline = true;
+                    needsReconnectHeartbeat = true;
                 }
                 case "on" -> {
                     online = true;
-                    int status = post("/devices/" + device + "/heartbeat", "");
-                    if (status != 200) {
-                        System.err.println(device + " reconnect heartbeat failed (HTTP " + status + ")");
-                    }
                 }
                 case "repeat" -> {
                     if (online && lastSent != null) {

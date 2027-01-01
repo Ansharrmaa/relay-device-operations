@@ -82,6 +82,11 @@ class Notifier {
 
     record DeliveryResult(boolean delivered,String error){}
 
+    /**
+     * Sends an outbound alert webhook with {@code Idempotency-Key: incident-{id}}.
+     * Delivery is at-least-once across process crashes between HTTP 200 and DB commit,
+     * so receivers should deduplicate on the Idempotency-Key header.
+     */
     DeliveryResult sendWebhook(long incident,String recipient,long sentAt){
         if(!tryAcquirePermit()){
             return new DeliveryResult(false,"Webhook circuit open; cooling down");

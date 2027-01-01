@@ -33,6 +33,7 @@ class Access {
     static final String AUTH="/api/v1/auth";
     final boolean enabled;
     final boolean demo;
+    final boolean trustProxyHeaders;
     private final Map<String,byte[]> envKeyHashes=new HashMap<>();
     private final List<UserDetails> accounts=new ArrayList<>();
     private final LoginThrottle throttle=new LoginThrottle();
@@ -41,6 +42,7 @@ class Access {
     Access(Environment env) {
         enabled=env.getRequiredProperty("ops.auth.enabled",Boolean.class);
         demo=env.getRequiredProperty("ops.demo",Boolean.class);
+        trustProxyHeaders=Boolean.TRUE.equals(env.getProperty("ops.trust-proxy-headers",Boolean.class,false));
         if(!enabled)return;
         var encoder=new BCryptPasswordEncoder();
         var used=new HashSet<String>();
@@ -174,6 +176,20 @@ class Access {
 
     LoginThrottle loginThrottle(){return throttle;}
 
+    static String resolveClientIp(HttpServletRequest req,boolean trustProxy){
+        if(trustProxy){
+            String realIp=req.getHeader("X-Real-IP");
+            if(realIp!=null && !realIp.isBlank())return realIp.trim();
+            String xff=req.getHeader("X-Forwarded-For");
+            if(xff!=null && !xff.isBlank()){
+                String[] parts=xff.split(",");
+                String last=parts[parts.length-1].trim();
+                if(!last.isEmpty())return last;
+            }
+        }
+        return req.getRemoteAddr();
+    }
+
     @Bean
     SecurityFilterChain security(HttpSecurity http,ObjectMapper mapper) throws Exception {
         var deviceWrites=new OrRequestMatcher(
@@ -210,7 +226,7 @@ class Access {
                 }
                 protected void doFilterInternal(HttpServletRequest req,HttpServletResponse res,FilterChain chain)
                     throws ServletException,IOException {
-                    String key=Objects.toString(req.getParameter("username"),"").toLowerCase(Locale.ROOT)+"|"+req.getRemoteAddr();
+                    String key=Objects.toString(req.getParameter("username"),"").toLowerCase(Locale.ROOT)+"|"+resolveClientIp(req,trustProxyHeaders);
                     if(throttle.isBlocked(key)){
                         res.setHeader("Retry-After","30");
                         fail(mapper,res,429,"Too many failed sign-in attempts. Retry in 30 seconds.");
@@ -224,11 +240,11 @@ class Access {
                     request->request.getHeader("X-Device-Key")!=null)))
                 .formLogin(f->f.loginProcessingUrl(AUTH+"/login")
                     .successHandler((req,res,a)->{
-                        throttle.clear(a.getName().toLowerCase(Locale.ROOT)+"|"+req.getRemoteAddr());
+                        throttle.clear(a.getName().toLowerCase(Locale.ROOT)+"|"+resolveClientIp(req,trustProxyHeaders));
                         res.setStatus(204);
                     })
                     .failureHandler((req,res,ex)->{
-                        String key=Objects.toString(req.getParameter("username"),"").toLowerCase(Locale.ROOT)+"|"+req.getRemoteAddr();
+                        String key=Objects.toString(req.getParameter("username"),"").toLowerCase(Locale.ROOT)+"|"+resolveClientIp(req,trustProxyHeaders);
                         throttle.recordFailure(key);
                         fail(mapper,res,401,"Invalid username or password.");
                     })

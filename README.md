@@ -4,7 +4,7 @@ An operator monitors three simulated devices, defines rules and investigates inc
 
 | Component | Location | Role |
 | --- | --- | --- |
-| Dashboard | [frontend](frontend/) | React and TypeScript, live updates and HTTP fallback |
+| Dashboard | [frontend](frontend/) | React 18, TypeScript, Tailwind CSS v4, live SSE + HTTP fallback, `Ctrl+K` quick jump, deep links, bulk actions, CSV/JSON export, analytics (MTTA/MTTR), and per-device sparklines |
 | API and worker | [backend](backend/) | Java 21, Spring Boot, validation, rules and background processing |
 | Storage | [compose.yaml](compose.yaml) | MySQL 8.4 with a persistent volume |
 | Device simulator | [simulator/Simulator.java](simulator/Simulator.java) | Required part of the assignment. Run it separately to demonstrate offline buffering and replay. |
@@ -27,8 +27,8 @@ In PowerShell use `Copy-Item .env.example .env`. Edit `.env` before starting.
 
 - Set `OPS_PASSWORD` to a new private random value, such as 32 random hexadecimal characters. Keep this value with the database volume. Never submit the file.
 - For protected mode (login + RBAC + device keys + admin recovery), set `OPS_AUTH_ENABLED=true` and provide six distinct 32–64 character printable ASCII credentials for `OPS_ADMIN_PASSWORD`, `OPS_OPERATOR_PASSWORD`, `OPS_VIEWER_PASSWORD`, `OPS_KEY_D1`, `OPS_KEY_D2`, and `OPS_KEY_D3`. Startup fails fast if any credential is missing, weak, or reused.
-- Optional: set `OPS_MAX_PENDING` (default `5000`) for global queue `429 + Retry-After: 2` shedding, `OPS_DEVICE_RATE_PER_SEC` (default `0`, disabled) for per-device token-bucket `429 + Retry-After: 1` rate limiting, and `OPS_WEBHOOK_URL` / `OPS_WEBHOOK_SECRET` to deliver alerts via HTTP webhook (`Idempotency-Key` + circuit breaker) instead of the local MySQL `demo_inbox`.
-- For the local walkthrough below set `OPS_DEMO=true`. This enables the reading buttons and the demo inbox controls. The default `false` keeps those controls hidden. Re-run the startup command after changing the setting.
+- Optional: set `OPS_MAX_PENDING` (default `5000`) for global queue `429 + Retry-After: 2` shedding, `OPS_DEVICE_RATE_PER_SEC` (default `0`, disabled) for per-device token-bucket `429 + Retry-After: 1` rate limiting, `OPS_TRUST_PROXY=true` when running behind nginx (set automatically by `compose.yaml` so `LoginThrottle` uses `X-Real-IP` / `X-Forwarded-For`), and `OPS_WEBHOOK_URL` / `OPS_WEBHOOK_SECRET` to deliver alerts via HTTP webhook (`Idempotency-Key` + circuit breaker) instead of the local MySQL `demo_inbox`.
+- For the local walkthrough below set `OPS_DEMO=true`. This enables the reading buttons and the demo inbox controls. Both bare-JAR `application.properties` and `compose.yaml` default to `false` (fail-closed) so demo controls stay disabled unless explicitly enabled. Re-run the startup command after changing the setting.
 - Leave `UI_PORT=5173` and `API_PORT=8096` unless they are occupied. Use the chosen ports in all URLs below.
 
 ```sh
@@ -62,7 +62,14 @@ Use JDK 21+, Maven 3.9, Node 22 and MySQL Server 8 with `mysql.exe` and `mysqld.
 3. Run `npm.cmd --prefix frontend ci`, then `npm.cmd --prefix frontend run dev`. Open [the local dashboard](http://127.0.0.1:5173/). The native development configuration enables demo controls.
 4. After the walkthrough, stop the simulator first, then the frontend, API and database with Ctrl+C in their terminals.
 
-## 2. Walk through an incident
+## 2. Dashboard highlights & incident walkthrough
+
+The light enterprise console (built with React, TypeScript, and Tailwind CSS v4) supports:
+
+- **Overview:** action banner with one-click **`Acknowledge #id`**, 6 live KPI cards, animated connectivity/queue graphics, sortable & searchable fleet table with **real-data `Trend` sparklines for all devices**, active incidents with inline **`Ack`**, and live activity feed (`All` / `Matched` / `Replay`).
+- **Devices & Events:** interactive SVG temperature chart with animated draw, marching dashed threshold line, pulsing breach halos, hollow amber `Replay` markers, **`15m` / `1h` / `6h` / `24h` / `All`** time-range selector, event trace panel, and **CSV / JSON export** (formula-injection safe).
+- **Incidents:** SRE analytics strip (**MTTA**, **MTTR**, active backlog, clickable **top noisy devices**), checkboxes + **bulk Acknowledge / Resolve** toolbar with shared note, evidence + chronological timeline, and **CSV / JSON export**.
+- **Productivity & alerts:** **`Ctrl+K` / `⌘K`** command palette, **URL-synced deep links** (`/devices/D5?range=1h`, `/incidents/12`, `/events?range=15m`), **`Pause live` / `Resume · N new`** stream toggle, opt-in **Sound chime & Browser notifications** popover, and keyboard shortcuts (`R` refresh, `1–7` switch tabs).
 
 On a fresh local demo with the simulator still stopped, select **D1** on Overview.
 

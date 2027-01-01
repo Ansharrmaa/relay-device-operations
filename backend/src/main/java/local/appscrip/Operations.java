@@ -7,15 +7,16 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.stereotype.Component;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootApplication
 @EnableScheduling
 public class Operations implements ApplicationRunner {
     public static void main(String[] args){ SpringApplication.run(Operations.class,args); }
     private final JdbcTemplate db;
+    private final TransactionTemplate tx;
     private final Access access;
-    Operations(JdbcTemplate db,Access access){this.db=db;this.access=access;}
+    Operations(JdbcTemplate db,TransactionTemplate tx,Access access){this.db=db;this.tx=tx;this.access=access;}
 
     private void ensureIndex(String table,String name,String columns,boolean unique){
         var found=db.queryForObject(
@@ -35,17 +36,28 @@ public class Operations implements ApplicationRunner {
         }
     }
 
-    @Transactional
+    // Run DDL outside a transaction (MySQL DDL implicitly commits) and serialize concurrent startups via GET_LOCK.
     public void run(ApplicationArguments args){
-        ensureColumn("samples","rule_snapshot","text");
-        ensureColumn("samples","trace_id","varchar(64)");
-        ensureIndex("samples","idx_samples_device_received_id","device,received,id",false);
-        ensureIndex("samples","idx_samples_queue","status,received,id",false);
-        ensureIndex("notifications","idx_notifications_queue","status,due,incident",false);
-        ensureIndex("cases_log","idx_cases_state","state",false);
-        ensureIndex("cases_log","idx_cases_opened_id","opened,id",false);
-        ensureIndex("decisions","uq_decisions_inactivity","device,rule_id,version,last_contact",true);
+        Integer locked=db.queryForObject("SELECT GET_LOCK('relay_schema_migrate',15)",Integer.class);
+        if(locked==null || locked!=1){
+            throw new IllegalStateException("Could not acquire schema migration lock.");
+        }
+        try{
+            ensureColumn("samples","rule_snapshot","text");
+            ensureColumn("samples","trace_id","varchar(64)");
+            ensureIndex("samples","idx_samples_device_received_id","device,received,id",false);
+            ensureIndex("samples","idx_samples_queue","status,received,id",false);
+            ensureIndex("notifications","idx_notifications_queue","status,due,incident",false);
+            ensureIndex("cases_log","idx_cases_state","state",false);
+            ensureIndex("cases_log","idx_cases_opened_id","opened,id",false);
+            ensureIndex("decisions","uq_decisions_inactivity","device,rule_id,version,last_contact",true);
+            tx.executeWithoutResult(status->seedAndImport());
+        }finally{
+            try{db.queryForObject("SELECT RELEASE_LOCK('relay_schema_migrate')",Integer.class);}catch(RuntimeException ignored){}
+        }
+    }
 
+    private void seedAndImport(){
         if(db.queryForList("SELECT 1 FROM install_history WHERE version=2").isEmpty()){
             db.update("INSERT INTO install_history VALUES(2,?)",System.currentTimeMillis());
             if(db.queryForObject("SELECT COUNT(*) FROM rules WHERE id=1",Long.class)==0){

@@ -338,32 +338,47 @@ class Worker {
                 continue;
             }
             // Claim without holding a DB row lock across an external HTTP webhook call.
+            long leaseDue=now()+10_000L;
             Map<String,Object> claimed=tx.execute(s->{
                 var rows=db.queryForList(
                     "SELECT incident,recipient,attempts FROM notifications WHERE incident=? AND status='PENDING' AND due<=? FOR UPDATE SKIP LOCKED",
                     id,now());
                 if(rows.isEmpty())return null;
                 var job=rows.getFirst();
-                db.update("UPDATE notifications SET due=? WHERE incident=?",now()+10_000L,id);
+                db.update("UPDATE notifications SET due=? WHERE incident=? AND status='PENDING'",leaseDue,id);
                 return job;
             });
             if(claimed==null)continue;
             int n=(int)claimed.get("attempts");
+            // At-least-once boundary: if the JVM crashes after HTTP 200 and before commit below,
+            // the receiver deduplicates via Idempotency-Key: incident-{id}.
             Notifier.DeliveryResult outcome=rxEnabled
                 ?notifier.sendWebhook(id,(String)claimed.get("recipient"),now())
                 :new Notifier.DeliveryResult(false,"Receiver paused");
             tx.executeWithoutResult(s->{
+                int updated;
                 if(outcome.delivered()){
-                    db.update("INSERT IGNORE INTO demo_inbox VALUES(?,?,?)",id,claimed.get("recipient"),now());
-                    db.update("UPDATE notifications SET status='DELIVERED',delivered=?,attempts=attempts+1,due=0,error=NULL WHERE incident=?",now(),id);
-                    log.info("Webhook delivered incident={} attempt={}",id,n+1);
+                    updated=db.update(
+                        "UPDATE notifications SET status='DELIVERED',delivered=?,attempts=attempts+1,due=0,error=NULL WHERE incident=? AND status='PENDING' AND due=? AND attempts=?",
+                        now(),id,leaseDue,n);
+                    if(updated==1){
+                        db.update("INSERT IGNORE INTO demo_inbox VALUES(?,?,?)",id,claimed.get("recipient"),now());
+                        log.info("Webhook delivered incident={} attempt={}",id,n+1);
+                    }
                 }else{
                     boolean terminal=n>=3;
-                    db.update("UPDATE notifications SET status=?,error=?,attempts=attempts+1,due=? WHERE incident=?",
-                        terminal?"FAILED":"PENDING",truncate(outcome.error()),terminal?0L:retry(n),id);
-                    log.warn("Webhook deferred incident={} attempt={} status={} error={}",id,n+1,terminal?"FAILED":"PENDING",outcome.error());
+                    updated=db.update(
+                        "UPDATE notifications SET status=?,error=?,attempts=attempts+1,due=? WHERE incident=? AND status='PENDING' AND due=? AND attempts=?",
+                        terminal?"FAILED":"PENDING",truncate(outcome.error()),terminal?0L:retry(n),id,leaseDue,n);
+                    if(updated==1){
+                        log.warn("Webhook deferred incident={} attempt={} status={} error={}",id,n+1,terminal?"FAILED":"PENDING",outcome.error());
+                    }
                 }
-                change("notification.updated",id);
+                if(updated==1){
+                    change("notification.updated",id);
+                }else{
+                    log.warn("Skipped stale webhook commit incident={} expectedDue={} expectedAttempts={}",id,leaseDue,n);
+                }
             });
         }
     }

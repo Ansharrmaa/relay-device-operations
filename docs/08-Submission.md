@@ -11,7 +11,7 @@ Start with the [README](../README.md) for the platform and required Java device 
 ```mermaid
 flowchart LR
     Sim["Java Simulator<br/>.simulator/ local buffer<br/>optional X-Device-Key"] -->|POST /api/v1/events & heartbeat| Sec["Spring Security (Access.java)<br/>BCrypt · Sessions · CSRF · RBAC<br/>LoginThrottle · SHA-256 device_keys"]
-    Op["Operator Browser<br/>React + TypeScript<br/>Login · Profile · Admin Tab"] <-->|HTTP /api/v1 & SSE /stream| Proxy["Vite Dev or nginx Proxy"]
+    Op["Operator Browser<br/>React + TypeScript + Tailwind v4<br/>Deep Links · Ctrl+K · Bulk Actions<br/>Sparklines · CSV/JSON · Alerts"] <-->|HTTP /api/v1 & SSE /stream| Proxy["Vite Dev or nginx Proxy<br/>forwards X-Real-IP / X-Forwarded-For"]
     Proxy <--> Sec
     Sec --> Api["Spring Boot API (Java 21)<br/>CorrelationFilter · 16 KB limit<br/>Rate Limit & Backpressure 429"]
     Api -->|short tx: fleet -> samples| DB[("MySQL 8.4 InnoDB<br/>fleet · device_keys · runtime_state<br/>samples · rules · cases_log<br/>active_incidents · notifications<br/>retry_audit · change_log")]
@@ -43,7 +43,7 @@ All business routes use /api/v1. Read the design documents as intended scope. Th
 |---|---|---|
 | Ingest | POST /events | eventId, deviceId, timestamp as UTC ISO date, eventType, payload and optional replay. 202 stored, 200 repeated, 409 conflicting ID, 413 above 16 KB. |
 | Contact | POST /devices/{id}/heartbeat | Current server contact. Do not replay. |
-| Fleet | GET /overview, /devices, /devices/{id} | Current totals and latest values. Devices are seeded as D1–D3. |
+| Fleet | GET /overview, /devices, /devices/{id} | Current totals, latest values, and per-device `sparklines` (latest 10 temperature points via `ROW_NUMBER()`). Devices are seeded as D1–D3; `POST /devices` adds D4+. |
 | History | GET /history/events or /history/incidents | Optional deviceId, limit 1–100 and cursor. Incident state can be OPEN, ACKNOWLEDGED or RESOLVED. Returns items, nextCursor and serverTime. Keep filters unchanged across pages. |
 | Trace | GET /events/{id} | Sample and per-rule decisions. Historical suppression can appear directly on the sample. |
 | Configure | GET or POST /rules, PATCH /rules/{id} | Editing submits complete settings and expectedVersion. Threshold units are determined by the metric. |
@@ -63,13 +63,23 @@ Core tables in `backend/src/main/resources/schema.sql`: `fleet`, `device_keys` (
 
 Occurrence and receipt times in responses are epoch milliseconds. Existing short list endpoints remain for compatibility. The history endpoints sort by timestamp and ID. A cursor remains stable for a static dataset. During live writes the first page refreshes automatically. Return to page one for newer items. Validation errors include a request identifier. This is not end-to-end distributed tracing.
 
+### Reliability & edge-case hardening
+- **Fenced webhook Phase-2 commit (`Worker.java`):** conditional `UPDATE notifications ... WHERE incident=? AND status='PENDING' AND due=? AND attempts=?`; `demo_inbox` insert and `notification.updated` event emit only when `updated == 1` so late commits cannot overwrite newer state. At-least-once post-HTTP-200 crash boundary is documented and mitigated with `Idempotency-Key: incident-{id}`.
+- **Trusted reverse-proxy IP extraction (`Access.java`, `default.conf.template`, `compose.yaml`):** nginx forwards `X-Real-IP` and `X-Forwarded-For`; `Access.resolveClientIp(req, trustProxy)` honors them only when `ops.trust-proxy-headers=true` (`OPS_TRUST_PROXY=true` in Compose, `false` by default) so `LoginThrottle` isolates individual clients instead of locking out all users behind nginx.
+- **Lock-free backpressure check (`Api.java`):** `SELECT COUNT(*) FROM samples WHERE status='PENDING'` runs outside `fleet FOR UPDATE`, while a non-locking existence lookup preserves idempotent `200` duplicate retries during overload.
+- **Reconnect heartbeat guard (`simulator/Simulator.java`):** `needsReconnectHeartbeat` prevents `drain()` from replaying buffered events until `POST /devices/{id}/heartbeat` succeeds with `200`.
+- **Serialized schema migrations (`Operations.java`):** removed `@Transactional` from DDL startup; schema changes run non-transactionally inside `GET_LOCK('relay_schema_migrate', 15)` / `RELEASE_LOCK(...)`, and DML seeding runs in its own `TransactionTemplate`.
+- **Fail-closed demo flag (`application.properties`, `backend/run.ps1`):** `ops.demo=${OPS_DEMO:false}` so bare JAR launches disable demo endpoints unless explicitly opted in; `run.ps1` enables `OPS_DEMO=true` for local walkthroughs.
+
 ## Verification record
 
 The release checks used local Docker Compose on Ubuntu under WSL 2, MySQL 8.4, Chrome and Node 22. The separate native Java build used JDK 24 targeting Java 21. These are observed checks on test data, not a capacity guarantee.
 
 | Check | Result |
 | --- | --- |
-| Java, React and simulator | **18/18** Java unit tests passed (`AccessTests` 5 + `PlatformUnitTests` 13, incl. `DeviceRateLimiter`, bounded `LoginThrottle`, `Notifier` circuit breaker, `CorrelationFilter`, and `SchemaHealthIndicator`). Strict TypeScript, Vite production build, and `javac --release 21 simulator/Simulator.java` passed. |
+| Java, React and simulator | **20/20** Java unit tests passed (`AccessTests` 5 + `PlatformUnitTests` 15, incl. `resolveClientIpHonorsProxyHeadersOnlyWhenTrusted`, `backpressureRejectsBeforeAcquiringFleetRowLock`, `DeviceRateLimiter`, bounded `LoginThrottle`, `Notifier` circuit breaker, `CorrelationFilter`, and `SchemaHealthIndicator`). Strict TypeScript (`tsc --noEmit --strict`), Vite production build (Tailwind CSS v4), and `javac --release 21 simulator/Simulator.java` passed. |
+| Bare-JAR fail-closed check & live webhook fence | Bare JAR booted with `OPS_DEMO` unset reported `demo=false` and `POST /api/v1/demo/receiver?enabled=false` returned **`404`**. `TEST_MODE=webhook node tests/backend-features.mjs` passed (`500 → 200` retry with identical `Idempotency-Key` and fenced Phase-2 commit). |
+| Light enterprise UI + 10 standard ops features (`verify-10-features.cjs`, protected mode) | Passed **`ALL_10_FEATURES_VERIFIED=TRUE`** in headless Chrome (`0` console errors, `0` horizontal overflow at `390`, `768`, and `1440px`): **9/9** Overview `Trend` sparklines rendered from `/api/v1/overview.sparklines`, **`Pause live` / `Resume`** toggle, **`Alerts`** popover (`Sound chime`, `Browser popup`, `Test alert`), **`Ctrl+K` command palette** (`Hyderabad` → `/devices/D5`), **time-range URL sync** (`?range=1h`), **deep-link reload** (`/incidents/12`), **MTTA / MTTR / top noisy devices** strip, **bulk checkbox toolbar**, **`240px` widened site selector**, and live **CSV/JSON downloads** (`relay-incidents-*.csv/.json`, `relay-events-*.csv`). |
 | Per-device rate limit (live MySQL) | With `--ops.device-rate-per-sec=1` (burst=2): `D1` got `202, 202, 429 (Retry-After: 1)`, duplicate retry stayed `200`, `D2` stayed `202`, and `D1` recovered `202` after 1.15s refill. |
 | New backend engineering suites (`tests/backend-features.mjs`) | Passed all live checks against native MySQL 8.4: **backpressure `429 + Retry-After: 2`** with pre-backpressure dedup, **external webhook retry** (`500 → 200`) with stable `Idempotency-Key`, **dynamic `D4` onboarding + SHA-256 key rotation**, **`X-Request-Id` / `samples.trace_id` propagation**, **enriched decision reasons** (`No match (74.000 not > 80.000)`), **future-timestamp poisoning immunity** (`+55s` event did not suppress real `96°C`), **real Actuator Micrometer metric** (`relay.events.accepted`), **fair per-device batching** (35 `D1` events did not starve `D2` smoke), and **login brute-force throttling (`429 + Retry-After: 30`)**. |
 | Live DB-outage `503` & recovery | Stopped the real `mysqld.exe` serving port `33846`: `/actuator/health/readiness` returned **`503 DOWN`**, `/actuator/health/liveness` stayed **`200 UP`**, and readiness recovered automatically to **`200 UP`** after restarting MySQL. |

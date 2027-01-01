@@ -195,6 +195,24 @@ public class Api {
             value=parseReading(data.get("value"));
             if(unit.equals("%"))check(value.signum()>=0 && value.compareTo(BigDecimal.valueOf(100))<=0,"Battery must be 0 to 100");
         }
+        // Check backpressure outside the fleet row lock to avoid lengthening lock hold times under burst load.
+        // For new IDs we still check non-locking existence first so idempotent retries return 200.
+        if(maxPending>0){
+            Long waiting=db.queryForObject("SELECT COUNT(*) FROM samples WHERE status='PENDING'",Long.class);
+            if(waiting!=null && waiting>=maxPending){
+                var maybeExisting=db.queryForList("SELECT * FROM samples WHERE id=?",s.eventId);
+                if(!maybeExisting.isEmpty()){
+                    long cap=s.timestamp.toEpochMilli();
+                    check(cap>0 && cap<=now()+60000,"Invalid capture time");
+                    return duplicateResponse(s,cap,value,maybeExisting.getFirst());
+                }
+                overloadCounter.increment();
+                log.warn("Backpressure triggered waiting={} maxPending={} event={} device={}",waiting,maxPending,s.eventId,s.deviceId);
+                return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                    .header("Retry-After","2")
+                    .body(InputChecks.problem(429,"Ingestion queue is temporarily full. Retry shortly.",Map.of()));
+            }
+        }
         // Retry transient InnoDB deadlocks with a fresh transaction each attempt.
         for(int attempt=1;;attempt++){
             try{
@@ -215,7 +233,7 @@ public class Api {
         long t=now(), cap=s.timestamp.toEpochMilli();
         check(cap>0 && cap<=t+60000,"Invalid capture time");
 
-        // Check existing ID before rate/overload shedding so idempotent retries still succeed with 200.
+        // Check existing ID before rate shedding so idempotent retries still succeed with 200.
         var existing=db.queryForList("SELECT * FROM samples WHERE id=? FOR UPDATE",s.eventId);
         if(!existing.isEmpty()){
             return duplicateResponse(s,cap,value,existing.getFirst());
@@ -227,17 +245,6 @@ public class Api {
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .header("Retry-After","1")
                 .body(InputChecks.problem(429,"Device rate limit exceeded. Retry shortly.",Map.of()));
-        }
-
-        if(maxPending>0){
-            Long waiting=db.queryForObject("SELECT COUNT(*) FROM samples WHERE status='PENDING'",Long.class);
-            if(waiting!=null && waiting>=maxPending){
-                overloadCounter.increment();
-                log.warn("Backpressure triggered waiting={} maxPending={} event={} device={}",waiting,maxPending,s.eventId,s.deviceId);
-                return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-                    .header("Retry-After","2")
-                    .body(InputChecks.problem(429,"Ingestion queue is temporarily full. Retry shortly.",Map.of()));
-            }
         }
 
         String ruleSnapshot=snapshotRules(s.deviceId,s.eventType);
@@ -428,18 +435,39 @@ public class Api {
             "actions",db.queryForList("SELECT * FROM actions WHERE incident=? ORDER BY acted",id),
             "latestReadings",latest);
     }
+    private Map<String,List<BigDecimal>> sparklines(){
+        var rows=db.queryForList("""
+            SELECT device,reading FROM (
+                SELECT device,reading,captured,id,
+                       ROW_NUMBER() OVER (PARTITION BY device ORDER BY captured DESC,id DESC) AS rn
+                FROM samples WHERE kind='temperature'
+            ) t WHERE rn<=10 ORDER BY device,captured ASC,id ASC
+            """);
+        Map<String,List<BigDecimal>> map=new LinkedHashMap<>();
+        for(var r:rows){
+            map.computeIfAbsent((String)r.get("device"),k->new ArrayList<>())
+               .add((BigDecimal)r.get("reading"));
+        }
+        return map;
+    }
+
     @GetMapping("/overview")
     @Transactional(readOnly=true)
     Object overview(){
         long t=now();
         CachedOverview cached=overviewCache;
         if(cached!=null && t<cached.expiresAt()) return cached.payload();
-        Map<String,Object> payload=Map.of(
-            "devices",devices(),"events",events(null,0),"incidents",incidents(),"rules",rules(),"now",t,
-            "recent",db.queryForObject("SELECT COUNT(*) FROM samples WHERE received>=?",Long.class,t-300000),
-            "open",db.queryForObject("SELECT COUNT(*) FROM cases_log WHERE state='OPEN'",Long.class),
-            "ack",db.queryForObject("SELECT COUNT(*) FROM cases_log WHERE state='ACKNOWLEDGED'",Long.class),
-            "health",health());
+        Map<String,Object> payload=new LinkedHashMap<>();
+        payload.put("devices",devices());
+        payload.put("sparklines",sparklines());
+        payload.put("events",events(null,0));
+        payload.put("incidents",incidents());
+        payload.put("rules",rules());
+        payload.put("now",t);
+        payload.put("recent",db.queryForObject("SELECT COUNT(*) FROM samples WHERE received>=?",Long.class,t-300000));
+        payload.put("open",db.queryForObject("SELECT COUNT(*) FROM cases_log WHERE state='OPEN'",Long.class));
+        payload.put("ack",db.queryForObject("SELECT COUNT(*) FROM cases_log WHERE state='ACKNOWLEDGED'",Long.class));
+        payload.put("health",health());
         overviewCache=new CachedOverview(t+OVERVIEW_CACHE_TTL_MS,payload);
         return payload;
     }

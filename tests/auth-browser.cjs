@@ -9,6 +9,7 @@ for(const k of ['OPS_ADMIN_PASSWORD','OPS_OPERATOR_PASSWORD','OPS_VIEWER_PASSWOR
 }
 const api=url+'api/v1'
 const btn=(p,name)=>p.getByRole('button',{name,exact:true})
+const navBtn=(p,name)=>p.locator('nav:visible').getByRole('button',{name:new RegExp('^'+name+'(\\s|\\d|$)')}).first()
 
 async function signIn(page,username,password){
   await page.getByRole('heading',{name:'Sign in to Relay'}).waitFor()
@@ -42,12 +43,12 @@ async function main(){
     await signIn(page,'viewer',process.env.OPS_VIEWER_PASSWORD)
     await page.getByText(/● Connected/).waitFor()
     await page.getByText(/VIEWER/).waitFor()
-    await btn(page,'Rules').click()
+    await navBtn(page,'Rules').click()
     await page.getByText('Only administrators can change rules.').waitFor()
     assert(await btn(page,'+ New rule').isDisabled())
-    await btn(page,'Health').click()
+    await navBtn(page,'Health').click()
     await page.getByText(/Only administrators can inspect failed-job details/).waitFor()
-    assert.equal(await btn(page,'Admin').count(),0)
+    assert.equal(await page.locator('nav:visible').getByRole('button',{name:/^Admin/}).count(),0)
     await btn(page,'Profile').click()
     await page.getByLabel('Account profile').waitFor()
     await page.getByText(/Protected \(BCrypt \+ CSRF \+ Session\)/).waitFor()
@@ -67,15 +68,15 @@ async function main(){
     await signIn(page,'operator',process.env.OPS_OPERATOR_PASSWORD)
     await page.getByText(/● Connected/).waitFor()
     await page.getByText(/OPERATOR/).waitFor()
-    await btn(page,'Rules').click()
+    await navBtn(page,'Rules').click()
     assert(await btn(page,'+ New rule').isDisabled())
-    await btn(page,'Incidents').click()
+    await navBtn(page,'Incidents').click()
     await btn(page,'Inspect').first().click()
     await btn(page,'Acknowledge').click()
-    await page.getByText(/operator · ACKNOWLEDGED/).waitFor()
-    await btn(page,'Health').click()
+    await page.getByText(/ACKNOWLEDGED by operator/).waitFor()
+    await navBtn(page,'Health').click()
     await page.getByText(/Only administrators can inspect failed-job details/).waitFor()
-    assert.equal(await btn(page,'Admin').count(),0)
+    assert.equal(await page.locator('nav:visible').getByRole('button',{name:/^Admin/}).count(),0)
     await btn(page,'Sign out').click()
     console.log('PASS operator acknowledge attribution and RBAC boundaries')
 
@@ -83,7 +84,7 @@ async function main(){
     await signIn(page,'admin',process.env.OPS_ADMIN_PASSWORD)
     await page.getByText(/● Connected/).waitFor()
     await page.getByText(/ADMIN/).waitFor()
-    await btn(page,'Admin').click()
+    await navBtn(page,'Admin').click()
     await page.getByRole('heading',{name:'Admin recovery'}).waitFor()
     await page.getByRole('heading',{name:'Device onboarding & key rotation'}).waitFor()
     const newDev='DBRW_'+Math.floor(Math.random()*9000+1000)
@@ -103,7 +104,7 @@ async function main(){
     // Mobile 390px check across Overview, Health, Admin, Incidents, and Rules
     await page.setViewportSize({width:390,height:844})
     for(const section of ['Overview','Health','Admin','Incidents','Rules']){
-      await page.getByRole('navigation').getByRole('button',{name:section,exact:true}).click()
+      await page.locator('nav:visible').getByRole('button',{name:new RegExp('^'+section)}).first().click()
       await page.waitForTimeout(300)
       assert.equal(await page.locator('body').evaluate(b=>b.scrollWidth),390,section+' 390px')
     }
@@ -111,10 +112,10 @@ async function main(){
     await page.setViewportSize({width:1280,height:900})
 
     // Resolve the test incident cleanly
-    await btn(page,'Incidents').click()
+    await navBtn(page,'Incidents').click()
     await btn(page,'Inspect').first().click()
     await btn(page,'Confirm resolution').click()
-    await page.getByText(/admin · RESOLVED/).waitFor()
+    await page.getByText(/RESOLVED by admin/).waitFor()
     await btn(page,'Sign out').click()
     await page.getByRole('heading',{name:'Sign in to Relay'}).waitFor()
     console.log('PASS admin resolution and sign out')

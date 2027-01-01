@@ -107,7 +107,9 @@ class PlatformUnitTests {
             .thenReturn(List.of(Map.of("rule_id", 1L, "version", 1)));
         when(db.update(anyString(), any(Object[].class))).thenReturn(1);
 
-        MockMvc mvc = MockMvcBuilders.standaloneSetup(newApi(db, tx))
+        Api api = newApi(db, tx);
+        api.maxPending = 5000L;
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(api)
             .setControllerAdvice(new InputChecks()).build();
 
         String body = """
@@ -123,7 +125,9 @@ class PlatformUnitTests {
     void rejectsMissingExpectedVersionWith422AndInvalidBattery() throws Exception {
         JdbcTemplate db = mock(JdbcTemplate.class);
         TransactionTemplate tx = mock(TransactionTemplate.class);
-        MockMvc mvc = MockMvcBuilders.standaloneSetup(newApi(db, tx))
+        Api api = newApi(db, tx);
+        api.maxPending = 5000L;
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(api)
             .setControllerAdvice(new InputChecks()).build();
 
         String patchBody = """
@@ -240,5 +244,46 @@ class PlatformUnitTests {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void resolveClientIpHonorsProxyHeadersOnlyWhenTrusted() {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        req.setRemoteAddr("172.18.0.5");
+        req.addHeader("X-Real-IP", "203.0.113.42");
+        req.addHeader("X-Forwarded-For", "198.51.100.7, 203.0.113.42");
+
+        assertEquals("172.18.0.5", Access.resolveClientIp(req, false));
+        assertEquals("203.0.113.42", Access.resolveClientIp(req, true));
+
+        MockHttpServletRequest xffOnly = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        xffOnly.setRemoteAddr("172.18.0.5");
+        xffOnly.addHeader("X-Forwarded-For", "1.2.3.4, 203.0.113.9");
+        assertEquals("203.0.113.9", Access.resolveClientIp(xffOnly, true));
+    }
+
+    @Test
+    void backpressureRejectsBeforeAcquiringFleetRowLock() throws Exception {
+        JdbcTemplate db = mock(JdbcTemplate.class);
+        TransactionTemplate tx = mock(TransactionTemplate.class);
+        when(db.queryForObject(startsWith("SELECT COUNT(*) FROM samples WHERE status='PENDING'"), eq(Long.class)))
+            .thenReturn(5000L);
+        when(db.queryForList(startsWith("SELECT * FROM samples WHERE id=?"), any(Object[].class)))
+            .thenReturn(List.of());
+
+        Api api = newApi(db, tx);
+        api.maxPending = 5000L;
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(api)
+            .setControllerAdvice(new InputChecks()).build();
+
+        String body = """
+            {"eventId":"BP_1","deviceId":"D1","timestamp":"%s","eventType":"temperature","payload":{"value":70,"unit":"C"}}
+            """.formatted(Instant.now());
+        mvc.perform(post("/api/v1/events").contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isTooManyRequests())
+            .andExpect(header().string("Retry-After", "2"));
+
+        verify(tx, never()).execute(any());
+        verify(db, never()).queryForList(contains("FOR UPDATE"), any(Object[].class));
     }
 }

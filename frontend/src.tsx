@@ -1,476 +1,1269 @@
-import React,{useState,useEffect,useRef} from 'react'
-import {createRoot} from 'react-dom/client'
-import './style.css'
-import './relay.css'
-type Row=Record<string,any>
-type Snapshot={devices:Row[],incidents:Row[],events:Row[],rules:Row[],health:Row,now:number,recent:number,open:number,ack:number}
-const api='/api/v1'
-const tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'local'
-const time=(n:number)=>n?new Date(n).toLocaleTimeString('en-GB'):'—'
-const labels=['Overview','Devices','Events','Rules','Incidents','Health']
-const formatValue=(metric:string,value:any)=>{
- if(value==null)return '—'
- if(metric==='smoke_detected')return Number(value)>0?'Smoke':'Clear'
- return value+(metric==='battery'?'%':'°C')
+import React, { useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import './src/theme.css'
+import type {
+  FailedJobRow,
+  IncidentRow,
+  OverviewSnapshot,
+  PageName,
+  PageResult,
+  RetryAuditRow,
+  RuleRow,
+  Session,
+  TimeRangeKey
+} from './src/types'
+import {
+  API_BASE,
+  ROLE_PERMS,
+  TIMEZONE,
+  formatTime,
+  request,
+  setCsrfToken
+} from './src/api'
+import {
+  isCriticalIncident,
+  isValidTimeRange,
+  notifyBrowser,
+  playAlertChime
+} from './src/utils'
+import {
+  Card,
+  EmptyState,
+  ErrorBanner,
+  LoadingSkeleton,
+  NavIcon,
+  StaleBanner,
+  StatusPill,
+  ToastContainer,
+  type ToastItem
+} from './src/components/ui'
+import { CommandPalette } from './src/components/CommandPalette'
+import { OverviewPage } from './src/pages/Overview'
+import { DeviceDetailsPage } from './src/pages/DeviceDetails'
+import { RulesPage } from './src/pages/Rules'
+import { IncidentDetailsPage } from './src/pages/IncidentDetails'
+import { EventsPage } from './src/pages/EventsPage'
+import { HealthPage } from './src/pages/HealthPage'
+
+function ProfileDialog({
+  session,
+  onClose,
+  onLogout
+}: {
+  session: Session
+  onClose: () => void
+  onLogout: () => void
+}) {
+  const perms = ROLE_PERMS[session.role] || ROLE_PERMS.VIEWER
+  return (
+    <Card as="section" className="p-5 space-y-3 page-enter border-[#0F766E]/25">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E2E8F0] pb-3" aria-label="Account profile" role="region">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-widest text-slate-500">Account / Profile</p>
+          <h3 className="mt-0.5 font-display text-lg font-semibold text-slate-900 flex flex-wrap items-center gap-2">
+            {session.enabled ? (session.username || 'Signed in') : 'Demo operator'}
+            <StatusPill label={session.role} tone="teal" dot={false} />
+          </h3>
+        </div>
+        <button type="button" className="btn-secondary !min-h-[34px] !px-3 !text-xs" onClick={onClose}>
+          Close profile
+        </button>
+      </div>
+      <p className="text-xs text-slate-600">
+        Mode: <b className="text-slate-900">{session.enabled ? 'Protected (BCrypt + CSRF + Session)' : 'Demo (local walkthrough)'}</b>
+        {session.enabled && ' · Idle session timeout: 30 min'}
+      </p>
+      <ul className="grid gap-1.5 text-sm sm:grid-cols-2">
+        {perms.map(p => (
+          <li key={p.label} className={p.allowed ? 'text-[#15803D] font-medium' : 'text-slate-400'}>
+            <span className="mr-1.5 font-bold" aria-hidden="true">{p.allowed ? '✓' : '✕'}</span>
+            {p.label}
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-slate-500">
+        Accounts are configured via environment variables in this local prototype. Database-backed users, password updates, and SSO are planned for production.
+      </p>
+      {session.enabled && (
+        <button type="button" className="btn-secondary !min-h-[36px] !text-xs" onClick={onLogout}>
+          Sign out
+        </button>
+      )}
+    </Card>
+  )
 }
-const formatAge=(ms:number|null|undefined)=>{
- if(ms==null)return '—'
- if(ms<1000)return Math.round(ms)+'ms'
- return (ms/1000).toFixed(1)+'s'
-}
-const display=(e:Row)=>formatValue(e.kind,e.reading)
-type Session={enabled:boolean,username?:string,role:string,csrf?:string}
-let csrf=''
-async function request(path:string,body?:Row,method=body?'POST':'GET'){
- const headers:Record<string,string>=body!==undefined?{'Content-Type':'application/json'}:{}
- if(csrf && method!=='GET')headers['X-CSRF-TOKEN']=csrf
- const r=await fetch(api+path,{method,headers,body:body!==undefined?JSON.stringify(body):undefined})
- if(r.status===401 && path!=='/auth/session')window.dispatchEvent(new Event('session-expired'))
- const text=await r.text()
- if(!r.ok){
-   let problem:Row={}
-   try{problem=JSON.parse(text)}catch{}
-   const details=Object.entries(problem.fields||{}).map(([name,value])=>name+' '+value).join(', ')
-   throw Error([problem.message||'Request failed ('+r.status+')',details].filter(Boolean).join(' '))
- }
- return text?JSON.parse(text):null
-}
-function Editor({rule,devices,save,cancel}:{rule:Row,devices:Row[],save:(body:Row)=>void,cancel:()=>void}){
- const [kind,choose]=useState(rule.kind||'THRESHOLD')
- const [metric,measure]=useState(rule.metric||'temperature')
- const [target,setTarget]=useState(rule.device||'')
- const [cmp,setCmp]=useState(rule.comparison||'GT')
- const [limit,setLimit]=useState(String(rule.threshold??80))
- const [duration,setDuration]=useState(String(rule.seconds||30))
- const [recipient,setRecipient]=useState(rule.recipient||'Asha')
- const scope=target||'all compatible devices'
- const unit=metric==='temperature'?'°C':'%'
- const preview=kind==='THRESHOLD'
-   ?`Alert ${recipient||'operator'} when ${scope} reports ${metric} ${cmp==='GT'?'above':'below'} ${limit||'?'}${unit}. A reading of exactly ${limit||'?'}${unit} does not match.`
-   :kind==='NAMED_EVENT'
-   ?`Alert ${recipient||'operator'} when ${scope} reports smoke detected (true).`
-   :`Alert ${recipient||'operator'} when ${scope} has no fresh contact for ${duration||'?'} seconds.`
- return <form onSubmit={e=>{
-   e.preventDefault()
-   const x=Object.fromEntries(new FormData(e.currentTarget))
-   save({name:String(x.name||'').trim(),targetDeviceId:target||null,recipient:recipient.trim(),enabled:!!x.enabled,kind,
-    expectedVersion:rule.version,eventType:kind==='THRESHOLD'?metric:kind==='NAMED_EVENT'?'smoke_detected':null,
-    comparison:kind==='THRESHOLD'?cmp:undefined,limit:kind==='THRESHOLD'?Number(limit):undefined,durationSeconds:kind==='INACTIVITY'?Number(duration):undefined})
- }}>
- <h3>{rule.name?'Edit rule · version '+rule.version:'Create a rule'}</h3>
- <div className="fields">
- <label>Name<input name="name" required maxLength={100} defaultValue={rule.name}/></label>
- <label>Device<select value={target} onChange={e=>setTarget(e.target.value)}><option value="">All devices</option>{devices.map(d=><option key={d.id} value={d.id}>{d.site} · {d.id}</option>)}</select></label>
- <label>Type<select value={kind} onChange={e=>choose(e.target.value)}><option value="THRESHOLD">Threshold</option><option value="NAMED_EVENT">Smoke detected</option><option value="INACTIVITY">No contact</option></select></label>
- {kind==='THRESHOLD'&&<>
- <label>Reading<select value={metric} onChange={e=>measure(e.target.value)}><option value="temperature">Temperature</option><option value="battery">Battery</option></select></label>
- <label>Condition<select value={cmp} onChange={e=>setCmp(e.target.value)}><option value="GT">Above</option><option value="LT">Below</option></select></label>
- <label>Limit ({unit})<input type="number" step=".001" value={limit} onChange={e=>setLimit(e.target.value)} required/></label></>}
- {kind==='INACTIVITY'&&<label>Seconds<input type="number" min="1" max="31536000" value={duration} onChange={e=>setDuration(e.target.value)} required/></label>}
- <label>Inbox recipient<input value={recipient} onChange={e=>setRecipient(e.target.value)} maxLength={120} required/></label></div>
- <label><input type="checkbox" name="enabled" defaultChecked={rule.enabled??true}/> Enabled</label>
- <p><strong>Preview:</strong> {preview}{!target?' Applies fleet-wide to every compatible device.':''}</p>
- <p>Changes apply to future readings. Existing incidents remain active.</p>
- <button>Save rule</button> <button type="button" className="plain" onClick={cancel}>Cancel</button>
- </form>
-}
-function resolutionWarning(info:Row,now:number){
- const inc=info?.incident
- if(!inc || inc.state!=='ACKNOWLEDGED' || inc.kind==='INACTIVITY')return ''
- const latest=(info.latestReadings||[]).find((r:Row)=>r.kind===inc.metric)
- if(!latest)return 'No latest reading is available for this metric yet — verify recovery before resolving.'
- if(now-latest.captured>60000)return `Latest ${inc.metric} reading (${formatValue(inc.metric,latest.reading)}) is older than 60s — verify repair before resolving.`
- const val=Number(latest.reading)
- const violating=inc.kind==='NAMED_EVENT'
-   ? val>0
-   : inc.comparison==='GT' ? val>Number(inc.threshold) : val<Number(inc.threshold)
- return violating?`Warning: latest ${inc.metric} reading (${formatValue(inc.metric,latest.reading)}) still violates this rule. Confirm the repair or note why it is being closed.`:''
-}
-function RecoveryPanel({receiver,live,tick,onChanged}:{receiver:boolean,live:boolean,tick:number,onChanged:()=>void}){
- const [failedEvents,setFailedEvents]=useState<Row[]>([])
- const [failedNotes,setFailedNotes]=useState<Row[]>([])
- const [audit,setAudit]=useState<Row[]>([])
- const [reasons,setReasons]=useState<Record<string,string>>({})
- const [recError,setRecError]=useState(''),[recNotice,setRecNotice]=useState('')
- const [busyKey,setBusyKey]=useState('')
- async function loadAll(){
-   try{
-     const [ev,no,au]=await Promise.all([
-       request('/operations/failures/events?limit=25'),
-       request('/operations/failures/notifications?limit=25'),
-       request('/operations/retries?limit=25')
-     ])
-     setFailedEvents(ev);setFailedNotes(no);setAudit(au);setRecError('')
-   }catch(e){setRecError((e as Error).message)}
- }
- useEffect(()=>{loadAll()},[tick])
- async function loadOlderAudit(){
-   const last=audit.at(-1)
-   if(!last)return
-   try{
-     const more:Row[]=await request('/operations/retries?limit=25&before='+last.id)
-     if(more.length)setAudit(prev=>[...prev,...more])
-   }catch(e){setRecError((e as Error).message)}
- }
- async function retryJob(queue:'events'|'notifications',job:Row){
-   const key=queue+':'+job.id
-   const reason=(reasons[key]||'').trim()
-   if(!reason){setRecError('Enter a reason before retrying.');return}
-   setBusyKey(key);setRecError('');setRecNotice('')
-   try{
-     await request(`/operations/failures/${queue}/${encodeURIComponent(String(job.id))}/retry`,
-       {expectedVersion:job.version,reason})
-     setReasons(prev=>({...prev,[key]:''}))
-     setRecNotice(`Requeued ${queue} job ${job.id}.`)
-   }catch(e){setRecError((e as Error).message)}
-   finally{setBusyKey('');await loadAll();onChanged()}
- }
- return <>
- <h3>Admin recovery</h3>
- {recError&&<p role="alert">{recError}</p>}
- {recNotice&&<p role="status">{recNotice}</p>}
- <h3>Failed events ({failedEvents.length})</h3>
- {!failedEvents.length?<p className="muted">No failed events waiting for recovery.</p>:failedEvents.map(job=>{
-   const key='events:'+job.id
-   return <div className="row" key={key}>
-     <b>{job.id}</b>
-     <span>{job.device} · {job.attempts} attempts · {job.error||'Processing failed'} · {time(job.created)}</span>
-     <div className="retry-box">
-       <input aria-label={'Retry reason for event '+job.id} placeholder="Reason for manual retry" maxLength={300}
-         value={reasons[key]||''} onChange={e=>setReasons(p=>({...p,[key]:e.target.value}))}/>
-       <button disabled={!live||busyKey===key} onClick={()=>retryJob('events',job)}>Retry event</button>
-     </div>
-   </div>
- })}
- <h3>Failed notifications ({failedNotes.length})</h3>
- {!receiver&&failedNotes.length>0&&<p role="status">Restore the receiver before retrying failed notifications.</p>}
- {!failedNotes.length?<p className="muted">No failed notifications waiting for recovery.</p>:failedNotes.map(job=>{
-   const key='notifications:'+job.id
-   return <div className="row" key={key}>
-     <b>Incident #{job.id}</b>
-     <span>{job.device} · {job.attempts} attempts · {job.error||'Delivery failed'} · {time(job.created)}</span>
-     <div className="retry-box">
-       <input aria-label={'Retry reason for notification '+job.id} placeholder="Reason for manual retry" maxLength={300}
-         value={reasons[key]||''} onChange={e=>setReasons(p=>({...p,[key]:e.target.value}))}/>
-       <button disabled={!live||!receiver||busyKey===key} onClick={()=>retryJob('notifications',job)}>Retry notification</button>
-     </div>
-   </div>
- })}
- <h3>Retry audit history</h3>
- {!audit.length?<p className="muted">No manual retries recorded yet.</p>:audit.map(entry=><div className="row" key={entry.id}>
-   <b>#{entry.id} · {entry.queue} · {entry.jobId}</b>
-   <span>{entry.actor} · {entry.previousAttempts} prior attempts · {entry.reason} · {time(entry.requested)}</span>
- </div>)}
- {audit.length>=25&&<button type="button" className="plain" onClick={loadOlderAudit}>Load older audit entries</button>}
- </>
-}
-const ROLE_PERMS:Record<string,{label:string,allowed:boolean}[]>={
- VIEWER:[
-  {label:'Monitor overview, devices, events, incidents, rules & health',allowed:true},
-  {label:'Acknowledge and resolve incidents',allowed:false},
-  {label:'Create and edit alerting rules',allowed:false},
-  {label:'Recover failed jobs & view retry audit',allowed:false},
-  {label:'Register devices & rotate device keys',allowed:false},
-  {label:'Access Actuator metrics & diagnostics',allowed:false}
- ],
- OPERATOR:[
-  {label:'Monitor overview, devices, events, incidents, rules & health',allowed:true},
-  {label:'Acknowledge and resolve incidents',allowed:true},
-  {label:'Create and edit alerting rules',allowed:false},
-  {label:'Recover failed jobs & view retry audit',allowed:false},
-  {label:'Register devices & rotate device keys',allowed:false},
-  {label:'Access Actuator metrics & diagnostics',allowed:false}
- ],
- ADMIN:[
-  {label:'Monitor overview, devices, events, incidents, rules & health',allowed:true},
-  {label:'Acknowledge and resolve incidents',allowed:true},
-  {label:'Create and edit alerting rules',allowed:true},
-  {label:'Recover failed jobs & view retry audit',allowed:true},
-  {label:'Register devices & rotate device keys',allowed:true},
-  {label:'Access Actuator metrics & diagnostics',allowed:true}
- ],
- DEMO:[
-  {label:'Monitor overview, devices, events, incidents, rules & health',allowed:true},
-  {label:'Acknowledge and resolve incidents (actor: Asha)',allowed:true},
-  {label:'Create and edit alerting rules',allowed:true},
-  {label:'Recover failed jobs & view retry audit (requires protected mode)',allowed:false},
-  {label:'Register devices & rotate device keys (requires protected mode)',allowed:false},
-  {label:'Access Actuator metrics & diagnostics (requires protected mode)',allowed:false}
- ]
-}
-function ProfilePanel({session,onClose,onLogout}:{session:Session,onClose:()=>void,onLogout:()=>void}){
- const perms=ROLE_PERMS[session.role]||ROLE_PERMS.VIEWER
- return <section className="profile-card" aria-label="Account profile">
- <div className="row">
-  <div><small>ACCOUNT / PROFILE</small><h3>{session.enabled?(session.username||'Signed in'):'Demo operator'}<span className="role-pill">{session.role}</span></h3></div>
-  <button type="button" className="plain" onClick={onClose}>Close profile</button>
- </div>
- <p className="muted">Mode: <b>{session.enabled?'Protected (BCrypt + CSRF + Session)':'Demo (local walkthrough)'}</b>{session.enabled&&' · Idle session timeout: 30 min'}</p>
- <ul className="perm-list">{perms.map(p=><li key={p.label} className={p.allowed?'perm-yes':'perm-no'}>{p.allowed?'✓':'✕'} {p.label}</li>)}</ul>
- <p className="muted">Accounts are configured via environment variables in this local prototype. Database-backed users, password updates, and SSO are planned for production.</p>
- {session.enabled&&<button type="button" className="plain" onClick={onLogout}>Sign out</button>}
- </section>
-}
-function DeviceAdminPanel({devices,live,onChanged}:{devices:Row[],live:boolean,onChanged:()=>void}){
- const [newId,setNewId]=useState(''),[newSite,setNewSite]=useState('')
- const [devError,setDevError]=useState(''),[devNotice,setDevNotice]=useState('')
- const [issuedKey,setIssuedKey]=useState<{deviceId:string,key:string}|null>(null)
- const [busyKey,setBusyKey]=useState('')
- async function register(e:React.FormEvent){
-  e.preventDefault()
-  setBusyKey('register');setDevError('');setDevNotice('');setIssuedKey(null)
-  try{
-   const res=await request('/devices',{id:newId.trim(),site:newSite.trim()})
-   setIssuedKey({deviceId:res.deviceId,key:res.deviceKey})
-   setDevNotice(`Registered device ${res.deviceId} (${res.site}).`)
-   setNewId('');setNewSite('');onChanged()
-  }catch(err){setDevError((err as Error).message)}
-  finally{setBusyKey('')}
- }
- async function rotate(deviceId:string){
-  setBusyKey('rotate:'+deviceId);setDevError('');setDevNotice('');setIssuedKey(null)
-  try{
-   const res=await request(`/devices/${encodeURIComponent(deviceId)}/rotate-key`,{})
-   setIssuedKey({deviceId:res.deviceId,key:res.deviceKey})
-   setDevNotice(`Rotated device key for ${res.deviceId}. Old key is now rejected.`)
-  }catch(err){setDevError((err as Error).message)}
-  finally{setBusyKey('')}
- }
- return <section>
-  <h3>Device onboarding & key rotation</h3>
-  {devError&&<p role="alert">{devError}</p>}
-  {devNotice&&<p role="status">{devNotice}</p>}
-  {issuedKey&&<div className="key-banner" role="status">
-   <b>One-time key for {issuedKey.deviceId}:</b> <code>{issuedKey.key}</code>
-   <p className="muted">Shown once — store it securely in the device environment (<code>X-Device-Key</code>). Only a SHA-256 hash is saved in MySQL.</p>
-   <button type="button" className="plain" onClick={()=>navigator.clipboard?.writeText(issuedKey.key).catch(()=>{})}>Copy key</button>
-  </div>}
-  <form onSubmit={register} className="stack">
-   <div className="fields">
-    <label>Device ID<input placeholder="e.g. D4" pattern="[a-zA-Z0-9_-]{1,40}" maxLength={40} value={newId} onChange={e=>setNewId(e.target.value)} required/></label>
-    <label>Site name<input placeholder="e.g. Bengaluru" maxLength={100} value={newSite} onChange={e=>setNewSite(e.target.value)} required/></label>
-   </div>
-   <button disabled={!live||busyKey==='register'}>Register device</button>
-  </form>
-  <div className="device-key-list">
-   {devices.map(d=><div className="row" key={d.id}>
-    <b>{d.site} · {d.id}</b>
-    <span className="muted">SHA-256 key stored in DB</span>
-    <button type="button" className="plain" disabled={!live||busyKey==='rotate:'+d.id} onClick={()=>rotate(d.id)}>Rotate key</button>
-   </div>)}
-  </div>
- </section>
-}
-function SessionGate(){
- const [session,setSession]=useState<Session>()
- const [message,setMessage]=useState(''),[busy,setBusy]=useState(false)
- async function refresh(preserveMessage=false){
-   try{
-     const result:Session=await request('/auth/session')
-     csrf=result.csrf||''
-     setSession(result)
-   }catch{
-     if(!preserveMessage)setMessage('Cannot connect to Relay. Check that the API is running.')
-   }
- }
- useEffect(()=>{
-   function expired(){setSession(undefined);setMessage('Your session ended. Please sign in again.');refresh(true)}
-   window.addEventListener('session-expired',expired)
-   refresh()
-   return ()=>window.removeEventListener('session-expired',expired)
- },[])
- if(session?.role)return <App session={session} logout={async()=>{
-   try{await request('/auth/logout',{});setSession(undefined);setMessage('');await refresh()}
-   catch{setMessage('Sign out failed. Check your connection and retry.')}
- }} message={message}/>
- return <main><header><b>◈ &nbsp; RELAY</b></header><section>
- <h1>Sign in to Relay</h1>
- {message&&<p role="alert">{message}</p>}
- {!session?(message?<button onClick={()=>refresh()}>Retry</button>:<p>Connecting…</p>):
- <form onSubmit={async e=>{
-   e.preventDefault()
-   const fields=new FormData(e.currentTarget)
-   setBusy(true);setMessage('')
-   try{
-     const r=await fetch(api+'/auth/login',{method:'POST',headers:{'X-CSRF-TOKEN':csrf},
-       body:new URLSearchParams({username:String(fields.get('username')),password:String(fields.get('password'))})})
-     if(!r.ok){
-       setMessage(r.status===401?'Invalid username or password.'
-         :r.status===429?'Too many failed attempts. Wait 30 seconds and try again.'
-         :'Sign in failed. Please retry.')
-       await refresh(true)
-     }else{
-       await refresh()
-     }
-   }catch{setMessage('Cannot reach the API. Please retry.')}
-   finally{setBusy(false)}
- }}>
- <div className="fields"><label>Username<input name="username" autoComplete="username" required/></label>
- <label>Password<input name="password" type="password" autoComplete="current-password" required/></label></div>
- <button disabled={busy}>Sign in</button></form>}
- </section></main>
-}
-function App({session,logout,message}:{session:Session,logout:()=>void,message:string}){
- const admin=session.role==='ADMIN'||session.role==='DEMO'
- const isStrictAdmin=session.role==='ADMIN'
- const canAct=admin||session.role==='OPERATOR'
- const navLabels=isStrictAdmin?[...labels,'Admin']:labels
- const [data,update]=useState<Snapshot>()
- const [page,go]=useState('Overview'),[device,select]=useState(''),[issue,inspect]=useState<number>()
- const [profileOpen,setProfileOpen]=useState(false)
- const [note,write]=useState(''),[draft,edit]=useState<Row>(),[info,show]=useState<Row>()
- const [error,warn]=useState(''),[busy,lock]=useState(false),[live,online]=useState(false),[sseUp,setSseUp]=useState(false)
- const [trace,traceId]=useState(''),[state,filter]=useState('')
- const [historyTick,bumpHistory]=useState(0)
- const [historyError,setHistoryError]=useState(''),[detailError,setDetailError]=useState('')
- const detailPanel=useRef<HTMLElement>(null)
- const connected=useRef(false),seq=useRef(0)
- async function load(){
-  const n=++seq.current
-  try{
-    const snapshot=await request('/overview')
-    if(n===seq.current){update(snapshot);online(true);setSseUp(connected.current)}
-  }catch{if(n===seq.current){online(false);setSseUp(false)}}
- }
- useEffect(()=>{
-  const s=new EventSource(api+'/stream')
-  function refresh(){
-    load()
-    bumpHistory(t=>t+1)
+
+function RecoveryPanel({
+  receiver,
+  live,
+  tick,
+  onChanged
+}: {
+  receiver: boolean
+  live: boolean
+  tick: number
+  onChanged: () => void
+}) {
+  const [failedEvents, setFailedEvents] = useState<FailedJobRow[]>([])
+  const [failedNotes, setFailedNotes] = useState<FailedJobRow[]>([])
+  const [audit, setAudit] = useState<RetryAuditRow[]>([])
+  const [reasons, setReasons] = useState<Record<string, string>>({})
+  const [recError, setRecError] = useState('')
+  const [recNotice, setRecNotice] = useState('')
+  const [busyKey, setBusyKey] = useState('')
+
+  async function loadAll() {
+    try {
+      const [ev, no, au] = await Promise.all([
+        request<FailedJobRow[]>('/operations/failures/events?limit=25'),
+        request<FailedJobRow[]>('/operations/failures/notifications?limit=25'),
+        request<RetryAuditRow[]>('/operations/retries?limit=25')
+      ])
+      setFailedEvents(ev); setFailedNotes(no); setAudit(au); setRecError('')
+    } catch (e) { setRecError((e as Error).message) }
   }
-  s.onopen=()=>{connected.current=true;setSseUp(true);refresh()}
-  s.onerror=()=>{
-    connected.current=false;setSseUp(false)
-    if(session.enabled){
-      request('/auth/session').then(res=>{if(!res?.role)window.dispatchEvent(new Event('session-expired'))}).catch(()=>{})
+
+  useEffect(() => { loadAll() }, [tick])
+
+  async function loadOlderAudit() {
+    const last = audit.at(-1)
+    if (!last) return
+    try {
+      const more = await request<RetryAuditRow[]>('/operations/retries?limit=25&before=' + last.id)
+      if (more.length) setAudit(prev => [...prev, ...more])
+    } catch (e) { setRecError((e as Error).message) }
+  }
+
+  async function retryJob(queue: 'events' | 'notifications', job: FailedJobRow) {
+    const key = `${queue}:${job.id}`
+    const reason = (reasons[key] || '').trim()
+    if (!reason) { setRecError('Enter a reason before retrying.'); return }
+    setBusyKey(key); setRecError(''); setRecNotice('')
+    try {
+      await request(`/operations/failures/${queue}/${encodeURIComponent(String(job.id))}/retry`, {
+        expectedVersion: job.version, reason
+      })
+      setReasons(prev => ({ ...prev, [key]: '' }))
+      setRecNotice(`Requeued ${queue} job ${job.id}.`)
+    } catch (e) { setRecError((e as Error).message) }
+    finally { setBusyKey(''); await loadAll(); onChanged() }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="font-display text-base font-semibold text-slate-900">Admin recovery</h3>
+          <p className="text-xs text-slate-500">Manually requeue terminally failed jobs with mandatory audit reason.</p>
+        </div>
+        <button type="button" className="btn-secondary !min-h-[34px] !px-3 !text-xs" onClick={loadAll}>Refresh queues</button>
+      </div>
+      {recError && <ErrorBanner message={recError} />}
+      {recNotice && <div role="status" className="alert-healthy rounded-xl px-4 py-2.5 text-sm">{recNotice}</div>}
+
+      <div className="space-y-2.5">
+        <h4 className="font-display text-sm font-semibold text-slate-800">Failed events ({failedEvents.length})</h4>
+        {!failedEvents.length ? (
+          <EmptyState title="No failed events" description="All ingested events are healthy or completed." />
+        ) : failedEvents.map(job => {
+          const key = `events:${job.id}`
+          return (
+            <div key={key} className="card-subtle rounded-xl p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <b className="font-display text-slate-900 break-all">{job.id}</b>
+                <StatusPill label={job.device} tone="teal" dot={false} />
+                <span className="text-xs text-slate-600 tabular-nums">{job.attempts} attempts · {job.error || 'Processing failed'} · {formatTime(job.created)}</span>
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input className="relay-input flex-1" aria-label={`Retry reason for event ${job.id}`} placeholder="Reason for manual retry" maxLength={300} value={reasons[key] || ''} onChange={e => setReasons(p => ({ ...p, [key]: e.target.value }))} />
+                <button className="btn-primary shrink-0" disabled={!live || busyKey === key} onClick={() => retryJob('events', job)}>Retry event</button>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="space-y-2.5">
+        <h4 className="font-display text-sm font-semibold text-slate-800">Failed notifications ({failedNotes.length})</h4>
+        {!receiver && failedNotes.length > 0 && (
+          <div role="status" className="alert-warning rounded-xl px-4 py-2.5 text-xs">Restore the receiver before retrying failed notifications.</div>
+        )}
+        {!failedNotes.length ? (
+          <EmptyState title="No failed notifications" description="Delivery queue has no terminal failures." />
+        ) : failedNotes.map(job => {
+          const key = `notifications:${job.id}`
+          return (
+            <div key={key} className="card-subtle rounded-xl p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <b className="font-display text-slate-900">Incident #{job.id}</b>
+                <StatusPill label={job.device} tone="teal" dot={false} />
+                <span className="text-xs text-slate-600 tabular-nums">{job.attempts} attempts · {job.error || 'Delivery failed'} · {formatTime(job.created)}</span>
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input className="relay-input flex-1" aria-label={`Retry reason for notification ${job.id}`} placeholder="Reason for manual retry" maxLength={300} value={reasons[key] || ''} onChange={e => setReasons(p => ({ ...p, [key]: e.target.value }))} />
+                <button className="btn-primary shrink-0" disabled={!live || !receiver || busyKey === key} onClick={() => retryJob('notifications', job)}>Retry notification</button>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="space-y-2.5">
+        <h4 className="font-display text-sm font-semibold text-slate-800">Retry audit history</h4>
+        {!audit.length ? (
+          <p className="text-xs text-slate-500">No manual retries recorded yet.</p>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-[#E2E8F0]">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 border-b border-[#E2E8F0]">
+                  <th className="px-4 py-2.5">ID</th>
+                  <th className="px-4 py-2.5">Queue / Job</th>
+                  <th className="px-4 py-2.5">Actor</th>
+                  <th className="px-4 py-2.5">Reason</th>
+                  <th className="px-4 py-2.5 text-right">Requested</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0] tabular-nums">
+                {audit.map(entry => (
+                  <tr key={entry.id} className="hover:bg-slate-50/80">
+                    <td className="px-4 py-2.5 font-semibold text-slate-900">#{entry.id}</td>
+                    <td className="px-4 py-2.5 text-slate-700">{entry.queue} · {entry.jobId}</td>
+                    <td className="px-4 py-2.5 text-slate-700">{entry.actor} ({entry.previousAttempts} prior)</td>
+                    <td className="px-4 py-2.5 text-slate-600">{entry.reason}</td>
+                    <td className="px-4 py-2.5 text-right text-slate-500 whitespace-nowrap">{formatTime(entry.requested)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {audit.length >= 25 && (
+          <button type="button" className="btn-secondary !min-h-[34px] !text-xs" onClick={loadOlderAudit}>Load older audit entries</button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function DeviceAdminPanel({
+  devices,
+  live,
+  onChanged
+}: {
+  devices: { id: string; site: string }[]
+  live: boolean
+  onChanged: () => void
+}) {
+  const [newId, setNewId] = useState('')
+  const [newSite, setNewSite] = useState('')
+  const [devError, setDevError] = useState('')
+  const [devNotice, setDevNotice] = useState('')
+  const [issuedKey, setIssuedKey] = useState<{ deviceId: string; key: string } | null>(null)
+  const [busyKey, setBusyKey] = useState('')
+
+  async function register(e: React.FormEvent) {
+    e.preventDefault()
+    setBusyKey('register'); setDevError(''); setDevNotice(''); setIssuedKey(null)
+    try {
+      const res = await request('/devices', { id: newId.trim(), site: newSite.trim() })
+      setIssuedKey({ deviceId: res.deviceId, key: res.deviceKey })
+      setDevNotice(`Registered device ${res.deviceId} (${res.site}).`)
+      setNewId(''); setNewSite(''); onChanged()
+    } catch (err) { setDevError((err as Error).message) }
+    finally { setBusyKey('') }
+  }
+
+  async function rotate(deviceId: string) {
+    setBusyKey(`rotate:${deviceId}`); setDevError(''); setDevNotice(''); setIssuedKey(null)
+    try {
+      const res = await request(`/devices/${encodeURIComponent(deviceId)}/rotate-key`, {})
+      setIssuedKey({ deviceId: res.deviceId, key: res.deviceKey })
+      setDevNotice(`Rotated device key for ${res.deviceId}. Old key is now rejected.`)
+    } catch (err) { setDevError((err as Error).message) }
+    finally { setBusyKey('') }
+  }
+
+  return (
+    <Card className="p-4 sm:p-5 space-y-4">
+      <div>
+        <h3 className="font-display text-base font-semibold text-slate-900">Device onboarding & key rotation</h3>
+        <p className="text-xs text-slate-500">Keys are SHA-256 hashed in MySQL and rotated with zero restart.</p>
+      </div>
+      {devError && <ErrorBanner message={devError} />}
+      {devNotice && <div role="status" className="alert-healthy rounded-xl px-4 py-2.5 text-sm">{devNotice}</div>}
+      {issuedKey && (
+        <div role="status" className="rounded-xl border border-[#99F6E4] bg-[#F0FDFA] p-4 space-y-2 break-all">
+          <p className="text-sm font-semibold text-slate-900">
+            One-time key for {issuedKey.deviceId}:{' '}
+            <code className="rounded bg-white border border-[#CBD5E1] px-2 py-0.5 text-[#0F766E]">{issuedKey.key}</code>
+          </p>
+          <p className="text-xs text-slate-600">
+            Shown once — store it securely in the device environment (<code>X-Device-Key</code>).
+          </p>
+          <button type="button" className="btn-secondary !min-h-[34px] !px-3 !text-xs" onClick={() => navigator.clipboard?.writeText(issuedKey.key).catch(() => {})}>
+            Copy key
+          </button>
+        </div>
+      )}
+      <form onSubmit={register} className="card-subtle rounded-xl p-4 space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="grid gap-1 text-xs font-semibold text-slate-700">
+            Device ID
+            <input className="relay-input" placeholder="e.g. D4" pattern="[a-zA-Z0-9_-]{1,40}" maxLength={40} value={newId} onChange={e => setNewId(e.target.value)} required />
+          </label>
+          <label className="grid gap-1 text-xs font-semibold text-slate-700">
+            Site name
+            <input className="relay-input" placeholder="e.g. Bengaluru" maxLength={100} value={newSite} onChange={e => setNewSite(e.target.value)} required />
+          </label>
+        </div>
+        <button className="btn-primary" disabled={!live || busyKey === 'register'}>Register device</button>
+      </form>
+      <div className="overflow-x-auto rounded-xl border border-[#E2E8F0]">
+        <table className="w-full text-left border-collapse text-sm">
+          <thead>
+            <tr className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 border-b border-[#E2E8F0]">
+              <th className="px-4 py-2.5">Site · Device</th>
+              <th className="px-4 py-2.5">Credential store</th>
+              <th className="px-4 py-2.5 text-right">Action</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#E2E8F0]">
+            {devices.map(d => (
+              <tr key={d.id} className="hover:bg-slate-50/80">
+                <td className="px-4 py-3 font-medium text-slate-900">{d.site} · <span className="text-[#0F766E]">{d.id}</span></td>
+                <td className="px-4 py-3 text-xs text-slate-500">SHA-256 key stored in DB</td>
+                <td className="px-4 py-3 text-right">
+                  <button type="button" className="btn-secondary !min-h-[34px] !px-3 !text-xs" disabled={!live || busyKey === `rotate:${d.id}`} onClick={() => rotate(d.id)}>Rotate key</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  )
+}
+
+function SessionGate() {
+  const [session, setSession] = useState<Session>()
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function refresh(preserveMessage = false) {
+    try {
+      const result = await request<Session>('/auth/session')
+      setCsrfToken(result.csrf || '')
+      setSession(result)
+    } catch {
+      if (!preserveMessage) setMessage('Cannot connect to Relay. Check that the API is running.')
     }
   }
-  s.onmessage=e=>{
-    try{
-      const msg=JSON.parse(e.data)
-      if(Array.isArray(msg.changes)&&msg.changes.length)refresh()
-    }catch{}
-  }
-  load()
-  const t=setInterval(()=>connected.current?load():refresh(),5000)
-  return ()=>{s.close();clearInterval(t)}
- },[session.enabled])
- const history=page==='Events'||page==='Incidents'
- const [cursors,turn]=useState<string[]>([])
- const [result,put]=useState<{items:Row[],nextCursor:string|null}>()
- const cursor=cursors.at(-1)||''
- useEffect(()=>{
-   if(!history)return
-   let active=true
-   const query=new URLSearchParams({deviceId:device,state:page==='Events'?'':state,cursor,limit:'15'})
-   request('/history/'+page.toLowerCase()+'?'+query)
-     .then(r=>{if(active){put(r);setHistoryError('')}})
-     .catch(e=>{if(active)setHistoryError(e.message)})
-   return ()=>{active=false}
- },[page,device,state,cursor,cursor===''?historyTick:0])
- function reset(){turn([]);put(undefined);show(undefined);traceId('');inspect(undefined);setHistoryError('');setDetailError('')}
- const list=result?.items||[]
- const selected=page==='Incidents'&&issue!==undefined&&info?.incident?.id===issue?info.incident:undefined
- const selectedId=selected?.id
- useEffect(()=>{
-   if(selectedId!==undefined)detailPanel.current?.focus()
- },[selectedId])
- useEffect(()=>{
-   let active=true
-   const path=page==='Events'&&trace?'/events/'+trace:page==='Incidents'&&issue?'/incidents/'+issue:''
-   if(!path){setDetailError('');return}
-   request(path).then(x=>{if(active){show(x);setDetailError('')}})
-     .catch(e=>{if(active)setDetailError(e.message)})
-   return ()=>{active=false}
- },[page,issue,trace,historyTick])
- async function command(path:string,body:Row,method='POST'){
-   lock(true);warn('')
-   try{await request(path,body,method);edit(undefined);write('');bumpHistory(t=>t+1)}
-   catch(e){warn((e as Error).message);bumpHistory(t=>t+1)}
-   finally{await load();lock(false)}
- }
- function navigate(p:string){go(p);reset();warn('');filter('')}
- function open(i:Row){
-   if(page!=='Incidents')navigate('Incidents')
-   if(issue===i.id){detailPanel.current?.focus();return}
-   write('');setDetailError('')
-   inspect(i.id)
- }
- const overview=page==='Overview'
- const status=(d:Row)=>!d.contact?'Never seen':data!.now-d.contact>=30000?'Offline':'Online'
- const incidents=overview?data?.incidents.filter(i=>(!device||i.device===device)&&i.state!=='RESOLVED')||[]:list
- const onlineCount=data?data.devices.filter(d=>status(d)==='Online').length:0
- const offlineCount=data?data.devices.filter(d=>status(d)==='Offline').length:0
- const neverSeenCount=data?data.devices.filter(d=>status(d)==='Never seen').length:0
- return <main><header><b>◈ &nbsp; RELAY</b><span>{!live?'Reconnecting · read only':sseUp?'● Connected':'● Connected · polling'} · {time(data?.now||0)} ({tz})</span></header>
- <div className="row session-bar"><span>{session.enabled?<>Signed in as <b>{session.username}</b></>:<span>Local walkthrough</span>}<span className="role-pill">{session.role}</span></span><div className="session-actions"><button type="button" className="plain" onClick={()=>setProfileOpen(p=>!p)}>{profileOpen?'Hide profile':'Profile'}</button>{session.enabled&&<button type="button" className="plain" onClick={logout}>Sign out</button>}</div></div>
- {profileOpen&&<ProfilePanel session={session} onClose={()=>setProfileOpen(false)} onLogout={logout}/>}
- {message&&<p role="alert">{message}</p>}
- <nav>{navLabels.map(p=><button key={p} aria-current={p===page?'page':undefined} onClick={()=>navigate(p)}>{p}</button>)}</nav>
- <div className="row title"><div><small>OPERATIONS / {page.toUpperCase()}</small><h1>{overview?'Device operations':page}</h1></div>
- {['Overview','Devices','Events','Incidents'].includes(page)&&<select aria-label="Filter devices" value={device} onChange={e=>{select(e.target.value);reset()}}><option value="">All sites</option>{data?.devices.map(d=><option key={d.id} value={d.id}>{d.site} · {d.id}</option>)}</select>}</div>
- {!live&&<p role="status">{data?'Connection interrupted. Last saved view shown.':'Connecting to the operations API…'} {!data&&<button type="button" className="plain" onClick={load}>Retry</button>}</p>}
- {error&&<p role="alert">{error}</p>}
- {history&&live&&historyError&&<p role="alert">Could not refresh the list. {historyError}</p>}
- {history&&live&&detailError&&<p role="alert">Could not refresh details. {detailError} <button onClick={()=>bumpHistory(t=>t+1)}>Retry</button></p>}
- {data&&<>
- {overview&&<div className="stats">{[['Registered',data.devices.length],['Online',onlineCount+' / '+data.devices.length],['Offline',offlineCount],['Never seen',neverSeenCount],['Open',data.open],['Acknowledged',data.ack],['Events · 5 min',data.recent]].map(([k,v])=><article key={k}><small>{k} · fleet</small><h2>{v}</h2></article>)}</div>}
- {(overview||page==='Devices')&&<section><h3>Device status</h3>
- {data.devices.filter(d=>!device||device===d.id).map(d=><div key={d.id} className="row">
- <b>{d.site} · {d.id}</b><span className={status(d)==='Online'?'good':''}>{status(d)} · {time(d.contact)}</span>
- <b>{d.temperature==null?'—':d.temperature+'°C'}</b><span>Temp {time(d.temperatureAt)}</span>
- {page==='Devices'&&<span>Battery {d.battery==null?'—':d.battery+'%'} ({time(d.batteryAt)}) · Smoke {d.smoke==null?'—':Number(d.smoke)>0?'Yes':'No'} ({time(d.smokeAt)})</span>}
- <button className="plain" onClick={()=>{select(d.id);navigate('Events')}}>History →</button></div>)}</section>}
- {admin&&data.health.demo&&overview&&<section><h3>Test a reading · {device||'D1'}</h3><fieldset disabled={!live||busy}>
- {[75,95,96,72].map(value=><button key={value} onClick={()=>command('/events',{eventId:crypto.randomUUID(),deviceId:device||'D1',timestamp:new Date().toISOString(),eventType:'temperature',payload:{value,unit:'C'}})}>Send {value}°C</button>)}</fieldset></section>}
- {(overview||page==='Incidents')&&<section><div className="row"><h3>{overview?'Needs attention':'Recent incidents'}</h3>
- {!overview&&<select value={state} aria-label="Incident state" onChange={e=>{filter(e.target.value);reset()}}><option value="">All states</option>{['OPEN','ACKNOWLEDGED','RESOLVED'].map(s=><option key={s}>{s}</option>)}</select>}</div>
- {issue!==undefined&&!selected&&!detailError&&<p>Loading incident #{issue}…</p>}
- {selected&&info&&<article ref={detailPanel} tabIndex={-1} aria-label={'Incident #'+selected.id}>
- <div className="row"><b>#{selected.id} · {selected.device} · {selected.name}</b>
- <strong className={selected.state==='OPEN'?'hot':''}>{selected.state}</strong>
- <button className="plain" onClick={()=>{inspect(undefined);show(undefined);write('')}}>Close details</button></div>
- <b>Rule {selected.rule_id} v{selected.opening_version} · opened {time(selected.opened)}</b>
- {info.evidence.map((e:Row)=><p key={e.id}>{time(e.checked)} · {e.reason} · {e.sample?formatValue(e.metric,e.reading)+' · '+e.sample:'Last contact '+time(e.last_contact)}</p>)}
- {info.actions.map((a:Row)=><p key={a.state}>{time(a.acted)} · {a.actor} · {a.state}{a.note?' · '+a.note:''}</p>)}
- {(()=>{const w=resolutionWarning(info,data.now);return w?<p role="status" className="hot">{w}</p>:null})()}
- {canAct&&selected.state!=='RESOLVED'&&<fieldset disabled={busy||!live||!!detailError}><input aria-label="Note" placeholder="Optional note" maxLength={500} value={note} onChange={e=>write(e.target.value)}/>
- <button onClick={()=>command('/incidents/'+selected.id+(selected.state==='OPEN'?'/acknowledge':'/resolve'),{note,expectedRevision:selected.revision})}>{selected.state==='OPEN'?'Acknowledge':'Confirm resolution'}</button></fieldset>}</article>}
- {!incidents.length&&(overview||result)&&<p>No incidents for this view.</p>}
- {incidents.map(i=><div key={i.id} className="row"><b>#{i.id} · {i.device} · {i.name}</b><strong className={i.state==='OPEN'?'hot':''}>{i.state}</strong><span>{i.matches} matches · {i.delivery||'Imported'}</span><button onClick={()=>open(i)}>Inspect</button></div>)}</section>}
 
- {(overview||page==='Events')&&<section><h3>{overview?'Latest arrivals':'Event history'}</h3>
- {page==='Events'&&result&&!list.length&&<p>No readings for this selection.</p>}
- {page==='Events'&&info?.sample?.id===trace&&<article><b>{trace}</b><p>Captured {time(info.sample.captured)} · Received {time(info.sample.received)} · {info.sample.reason||info.sample.status}</p>
- {info.decisions.map((d:Row)=><p key={d.id}>Rule {d.rule_id} v{d.version} · {d.reason} {d.incident?'· Incident #'+d.incident:''}</p>)}</article>}
- {(overview?data.events.filter(e=>!device||e.device===device).slice(0,6):list).map(e=><div key={e.id} className="row"><span>{new Date(e.received).toLocaleDateString()} · {time(e.received)} {e.replay?'· Replay':''}</span><b>{e.device} · {display(e)}</b><span>{e.reason||e.status}</span><button className="plain" onClick={()=>{if(overview)navigate('Events');traceId(e.id)}}>Trace</button></div>)}</section>}
- {history&&<div className="row"><button disabled={!cursors.length} onClick={()=>{turn(cursors.slice(0,-1));show(undefined);inspect(undefined);traceId('')}}>← Newer</button><span>Page {cursors.length+1}</span><button disabled={!result?.nextCursor} onClick={()=>{turn([...cursors,result!.nextCursor!]);put(undefined);show(undefined);inspect(undefined);traceId('')}}>Older →</button></div>}
- {page==='Rules'&&<section>{!admin&&<p>Only administrators can change rules.</p>}<fieldset disabled={!admin||busy||!live} className="stack">
- {draft?<Editor rule={draft} devices={data.devices} cancel={()=>edit(undefined)} save={body=>command('/rules'+(draft.rule_id?'/'+draft.rule_id:''),body,draft.rule_id?'PATCH':'POST')}/>:<button onClick={()=>edit({})}>+ New rule</button>}
- {data.rules.map(r=><div className="row" key={r.rule_id}><b>{r.name} · v{r.version}</b>
- <span>{r.device||'All devices'} · {r.seconds?r.seconds+'s silent':r.metric+(r.comparison?(r.comparison==='GT'?' > ':' < ')+r.threshold:'')} · {r.recipient}</span>
- <strong>{r.enabled?'Enabled':'Disabled'}</strong><button className="plain" disabled={!!draft} onClick={()=>edit(r)}>Edit</button></div>)}</fieldset></section>}
- {page==='Health'&&<section><h3>Background processing</h3>
- <div className="stats">
-   <article><small>Worker</small><h2>{data.health.workerEnabled===false?'Paused':'Active'}</h2></article>
-   <article><small>Last run age</small><h2>{formatAge(data.health.lastRunAgeMs)}</h2></article>
-   <article><small>Pending events</small><h2>{data.health.waiting}</h2></article>
-   <article><small>Oldest pending</small><h2>{formatAge(data.health.oldestPendingMs)}</h2></article>
-   <article><small>Failed events</small><h2>{data.health.failed}</h2></article>
-   <article><small>Pending / failed alerts</small><h2>{(data.health.notificationsPending??0)+' / '+(data.health.notificationsFailed??0)}</h2></article>
- </div>
- <p>Worker last ran {time(data.health.worker)} · {data.health.waiting} pending · {data.health.failed} failed</p>
- {admin&&data.health.demo&&<button disabled={!live||busy} onClick={()=>command('/demo/receiver?enabled='+!data.health.receiver,{})}>{data.health.receiver?'Pause demo inbox':'Restore demo inbox'}</button>}
- {isStrictAdmin
-   ?<p className="muted">Failed-job recovery and device key management are in the <button type="button" className="plain" onClick={()=>navigate('Admin')}>Admin</button> tab.</p>
-   :<p className="muted">{session.enabled?'Only administrators can inspect failed-job details or trigger manual retries.':'Failed-job recovery and device key management require protected mode (OPS_AUTH_ENABLED=true) signed in as admin.'}</p>}
- <h3>Recent notifications</h3>{data.health.deliveries.map((n:Row)=><div className="row" key={n.incident}><b>Incident #{n.incident} · {n.recipient}</b><span>{n.status} · {n.attempts} attempts</span>{n.error}</div>)}
- {data.health.demo&&<><h3>Demo inbox</h3>{(!data.health.inbox||!data.health.inbox.length)?<p>No delivered inbox messages yet.</p>:data.health.inbox.map((m:Row)=><div className="row" key={m.incident}><b>Incident #{m.incident} · {m.recipient}</b><span>Delivered {time(m.received)}</span></div>)}</>}</section>}
- {page==='Admin'&&isStrictAdmin&&<>
-  <DeviceAdminPanel devices={data.devices} live={live} onChanged={()=>{bumpHistory(t=>t+1);load()}}/>
-  <section><RecoveryPanel receiver={!!data.health.receiver} live={live} tick={historyTick} onChanged={()=>{bumpHistory(t=>t+1);load()}}/></section>
- </>}
- </>}
- </main>
+  useEffect(() => {
+    function expired() {
+      setSession(undefined)
+      setMessage('Your session ended. Please sign in again.')
+      refresh(true)
+    }
+    window.addEventListener('session-expired', expired)
+    refresh()
+    return () => window.removeEventListener('session-expired', expired)
+  }, [])
+
+  if (session?.role) {
+    return (
+      <App
+        session={session}
+        logout={async () => {
+          try {
+            await request('/auth/logout', {})
+            setSession(undefined)
+            setMessage('')
+            await refresh()
+          } catch {
+            setMessage('Sign out failed. Check your connection and retry.')
+          }
+        }}
+        message={message}
+      />
+    )
+  }
+
+  return (
+    <div className="min-h-screen grid lg:grid-cols-2 bg-[#F4F7FA]">
+      {/* Left enterprise overview panel (desktop) */}
+      <div className="hidden lg:flex flex-col justify-between bg-[#0F766E] p-12 text-white">
+        <div className="flex items-center gap-3">
+          <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-white/15 border border-white/25 font-display font-bold text-lg" aria-hidden="true">◈</span>
+          <span className="font-display text-base font-bold tracking-[0.22em]">RELAY</span>
+        </div>
+        <div className="space-y-4 max-w-md">
+          <h2 className="font-display text-3xl font-semibold leading-tight">Real-time fleet monitoring, rules, and incident response.</h2>
+          <p className="text-sm text-teal-50/90 leading-relaxed">
+            Built for distributed device operations with durable MySQL ingestion, idempotent retries, role-based access control, and full decision traceability.
+          </p>
+          <ul className="space-y-2 pt-2 text-xs text-teal-50/90">
+            <li>✓ Fair per-device processing &amp; overload protection</li>
+            <li>✓ Versioned threshold, smoke &amp; inactivity alerting</li>
+            <li>✓ Auditable operator acknowledge, resolve &amp; retry workflows</li>
+          </ul>
+        </div>
+        <p className="text-xs text-teal-100/75">Appscrip Forward Deployed Engineer · Operations Console</p>
+      </div>
+
+      {/* Right clean login card */}
+      <div className="flex items-center justify-center p-4 sm:p-8">
+        <Card as="div" className="w-full max-w-md rounded-2xl p-6 sm:p-8 space-y-5 shadow-md">
+          <div className="flex items-center gap-2.5 lg:hidden">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#0F766E] text-white font-display font-bold" aria-hidden="true">◈</span>
+            <span className="font-display text-sm font-bold tracking-[0.2em] text-slate-900">RELAY</span>
+          </div>
+          <div>
+            <h1 className="font-display text-2xl font-semibold text-slate-900">Sign in to Relay</h1>
+            <p className="mt-1 text-sm text-slate-500">Enter your operations account credentials to continue.</p>
+          </div>
+          {message && <ErrorBanner message={message} />}
+          {!session ? (
+            message ? (
+              <button type="button" className="btn-primary w-full" onClick={() => refresh()}>Retry</button>
+            ) : (
+              <p className="text-sm text-slate-500">Connecting…</p>
+            )
+          ) : (
+            <form
+              className="space-y-4"
+              onSubmit={async e => {
+                e.preventDefault()
+                const fields = new FormData(e.currentTarget)
+                setBusy(true); setMessage('')
+                try {
+                  const csrfHeaders: Record<string, string> = {}
+                  if (session.csrf) csrfHeaders['X-CSRF-TOKEN'] = session.csrf
+                  const r = await fetch(API_BASE + '/auth/login', {
+                    method: 'POST',
+                    headers: csrfHeaders,
+                    body: new URLSearchParams({
+                      username: String(fields.get('username')),
+                      password: String(fields.get('password'))
+                    })
+                  })
+                  if (!r.ok) {
+                    setMessage(
+                      r.status === 401
+                        ? 'Invalid username or password.'
+                        : r.status === 429
+                          ? 'Too many failed attempts. Wait 30 seconds and try again.'
+                          : 'Sign in failed. Please retry.'
+                    )
+                    await refresh(true)
+                  } else {
+                    await refresh()
+                  }
+                } catch {
+                  setMessage('Cannot reach the API. Please retry.')
+                } finally {
+                  setBusy(false)
+                }
+              }}
+            >
+              <label className="grid gap-1.5 text-xs font-semibold text-slate-700">
+                Username
+                <input className="relay-input" name="username" autoComplete="username" placeholder="admin, operator, or viewer" required />
+              </label>
+              <label className="grid gap-1.5 text-xs font-semibold text-slate-700">
+                Password
+                <input className="relay-input" name="password" type="password" autoComplete="current-password" required />
+              </label>
+              <button type="submit" className="btn-primary w-full" disabled={busy}>
+                {busy ? 'Signing in…' : 'Sign in'}
+              </button>
+            </form>
+          )}
+        </Card>
+      </div>
+    </div>
+  )
 }
-createRoot(document.getElementById('root')!).render(<SessionGate/>)
+
+const VALID_PAGES: PageName[] = ['Overview', 'Devices', 'Incidents', 'Events', 'Rules', 'Health', 'Admin']
+
+function parseRouteFromLocation(isStrictAdmin: boolean): {
+  page: PageName
+  device: string
+  issue?: number
+  state: string
+  trace: string
+  range: TimeRangeKey
+} {
+  const pathParts = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)
+  const params = new URLSearchParams(window.location.search)
+  const head = (pathParts[0] || '').toLowerCase()
+  const rawRange = params.get('range')
+  const range: TimeRangeKey = isValidTimeRange(rawRange) ? rawRange : 'all'
+  const rawState = (params.get('state') || '').toUpperCase()
+  const state = rawState === 'OPEN' || rawState === 'ACKNOWLEDGED' || rawState === 'RESOLVED' ? rawState : ''
+  const rawDevice = params.get('device') || ''
+  const rawTrace = params.get('trace') || ''
+
+  let page: PageName = 'Overview'
+  let device = rawDevice
+  let issue: number | undefined
+  let trace = rawTrace
+
+  if (head === 'devices') {
+    page = 'Devices'
+    if (pathParts[1]) device = decodeURIComponent(pathParts[1])
+  } else if (head === 'incidents') {
+    page = 'Incidents'
+    if (pathParts[1] && /^\d+$/.test(pathParts[1])) issue = Number(pathParts[1])
+  } else if (head === 'events') {
+    page = 'Events'
+    if (pathParts[1]) trace = decodeURIComponent(pathParts[1])
+  } else if (head === 'rules') {
+    page = 'Rules'
+  } else if (head === 'health') {
+    page = 'Health'
+  } else if (head === 'admin' && isStrictAdmin) {
+    page = 'Admin'
+  }
+
+  return { page, device, issue, state, trace, range }
+}
+
+function buildRouteUrl(opts: {
+  page: PageName
+  device: string
+  issue?: number
+  state: string
+  trace: string
+  range: TimeRangeKey
+}): string {
+  const base = opts.page === 'Overview'
+    ? '/'
+    : opts.page === 'Devices'
+      ? (opts.device ? `/devices/${encodeURIComponent(opts.device)}` : '/devices')
+      : opts.page === 'Incidents'
+        ? (opts.issue != null ? `/incidents/${opts.issue}` : '/incidents')
+        : `/${opts.page.toLowerCase()}`
+  const params = new URLSearchParams()
+  if (opts.device && (opts.page === 'Overview' || opts.page === 'Incidents' || opts.page === 'Events')) {
+    params.set('device', opts.device)
+  }
+  if (opts.state && opts.page === 'Incidents') params.set('state', opts.state)
+  if (opts.trace && opts.page === 'Events') params.set('trace', opts.trace)
+  if (opts.range !== 'all' && (opts.page === 'Devices' || opts.page === 'Events')) params.set('range', opts.range)
+  const qs = params.toString()
+  return qs ? `${base}?${qs}` : base
+}
+
+function App({ session, logout, message }: { session: Session; logout: () => void; message: string }) {
+  const admin = session.role === 'ADMIN' || session.role === 'DEMO'
+  const isStrictAdmin = session.role === 'ADMIN'
+  const canAct = admin || session.role === 'OPERATOR'
+
+  const monitoringItems: PageName[] = ['Overview', 'Devices', 'Incidents', 'Events']
+  const systemItems: PageName[] = isStrictAdmin ? ['Rules', 'Health', 'Admin'] : ['Rules', 'Health']
+  const allNavItems = [...monitoringItems, ...systemItems]
+
+  const initialRoute = useRef(parseRouteFromLocation(isStrictAdmin))
+  const [data, update] = useState<OverviewSnapshot>()
+  const [page, go] = useState<PageName>(initialRoute.current.page)
+  const [device, select] = useState(initialRoute.current.device)
+  const [issue, inspect] = useState<number | undefined>(initialRoute.current.issue)
+  const [timeRange, setTimeRange] = useState<TimeRangeKey>(initialRoute.current.range)
+  const [profileOpen, setProfileOpen] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [alertsOpen, setAlertsOpen] = useState(false)
+  const [paused, setPaused] = useState(false)
+  const [pendingUpdates, setPendingUpdates] = useState(0)
+  const [soundEnabled, setSoundEnabled] = useState(() => {
+    try { return window.localStorage.getItem('relay.alertSound') === '1' } catch { return false }
+  })
+  const [browserAlertsEnabled, setBrowserAlertsEnabled] = useState(() => {
+    try { return window.localStorage.getItem('relay.browserAlerts') === '1' } catch { return false }
+  })
+  const [notifPermission, setNotifPermission] = useState<string>(() => (
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+  ))
+  const [note, write] = useState('')
+  const [draft, edit] = useState<Partial<RuleRow>>()
+  const [info, show] = useState<any>()
+  const [error, warn] = useState('')
+  const [busy, lock] = useState(false)
+  const [live, online] = useState(false)
+  const [sseUp, setSseUp] = useState(false)
+  const [trace, traceId] = useState(initialRoute.current.trace)
+  const [state, filter] = useState(initialRoute.current.state)
+  const [historyTick, bumpHistory] = useState(0)
+  const [historyError, setHistoryError] = useState('')
+  const [detailError, setDetailError] = useState('')
+  const [toasts, setToasts] = useState<ToastItem[]>([])
+  const toastSeq = useRef(0)
+  const detailPanel = useRef<HTMLElement>(null)
+  const connected = useRef(false)
+  const pausedRef = useRef(false)
+  const seenOpenIds = useRef<Set<number> | null>(null)
+  const soundRef = useRef(soundEnabled)
+  const browserAlertsRef = useRef(browserAlertsEnabled)
+  const seq = useRef(0)
+
+  useEffect(() => { pausedRef.current = paused }, [paused])
+  useEffect(() => { soundRef.current = soundEnabled; try { window.localStorage.setItem('relay.alertSound', soundEnabled ? '1' : '0') } catch {} }, [soundEnabled])
+  useEffect(() => { browserAlertsRef.current = browserAlertsEnabled; try { window.localStorage.setItem('relay.browserAlerts', browserAlertsEnabled ? '1' : '0') } catch {} }, [browserAlertsEnabled])
+
+  // Sync URL with current view & filters
+  useEffect(() => {
+    const next = buildRouteUrl({ page, device, issue, state, trace, range: timeRange })
+    const cur = window.location.pathname + window.location.search
+    if (cur !== next) window.history.replaceState(null, '', next)
+  }, [page, device, issue, state, trace, timeRange])
+
+  useEffect(() => {
+    function onPop() {
+      const r = parseRouteFromLocation(isStrictAdmin)
+      go(r.page)
+      select(r.device)
+      inspect(r.issue)
+      filter(r.state)
+      traceId(r.trace)
+      setTimeRange(r.range)
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [isStrictAdmin])
+
+  function pushToast(text: string, tone: ToastItem['tone'] = 'success') {
+    const id = ++toastSeq.current
+    setToasts(prev => [...prev.slice(-3), { id, text, tone }])
+    window.setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 3500)
+  }
+
+  async function load() {
+    const n = ++seq.current
+    try {
+      const snapshot = await request<OverviewSnapshot>('/overview')
+      if (n !== seq.current) return
+      // Detect newly opened incidents and trigger opt-in sound/browser alerts
+      const openRows = snapshot.incidents.filter(i => i.state === 'OPEN')
+      const nextOpenIds = new Set(openRows.map(i => i.id))
+      if (seenOpenIds.current !== null) {
+        const brandNew = openRows.filter(i => !seenOpenIds.current!.has(i.id))
+        if (brandNew.length > 0) {
+          const top = brandNew[0]
+          const critical = brandNew.some(isCriticalIncident)
+          if (soundRef.current) playAlertChime(critical)
+          if (browserAlertsRef.current) {
+            notifyBrowser(
+              critical ? `Critical Relay alert: ${top.name}` : `New Relay incident #${top.id}`,
+              `${top.device} · ${top.name}${brandNew.length > 1 ? ` (+${brandNew.length - 1} more)` : ''}`,
+              () => openIncident(top)
+            )
+          }
+          pushToast(`New incident #${top.id} (${top.device}): ${top.name}`, critical ? 'error' : 'info')
+        }
+      }
+      seenOpenIds.current = nextOpenIds
+      update(snapshot); online(true); setSseUp(connected.current)
+    } catch {
+      if (n === seq.current) { online(false); setSseUp(false) }
+    }
+  }
+
+  function togglePause() {
+    if (pausedRef.current) {
+      setPaused(false)
+      pausedRef.current = false
+      setPendingUpdates(0)
+      load()
+      bumpHistory(t => t + 1)
+      pushToast('Live stream resumed', 'info')
+    } else {
+      setPaused(true)
+      pausedRef.current = true
+      pushToast('Live updates paused', 'info')
+    }
+  }
+
+  async function toggleBrowserAlerts() {
+    if (typeof Notification === 'undefined') {
+      pushToast('Browser notifications are not supported in this browser.', 'error')
+      return
+    }
+    if (browserAlertsEnabled) {
+      setBrowserAlertsEnabled(false)
+      return
+    }
+    let perm = Notification.permission
+    if (perm === 'default') {
+      try { perm = await Notification.requestPermission() } catch { perm = 'denied' }
+      setNotifPermission(perm)
+    }
+    if (perm === 'granted') {
+      setBrowserAlertsEnabled(true)
+      pushToast('Browser notifications enabled', 'success')
+    } else {
+      setBrowserAlertsEnabled(false)
+      pushToast('Notification permission denied in browser settings.', 'error')
+    }
+  }
+
+  useEffect(() => {
+    const s = new EventSource(API_BASE + '/stream')
+    function refresh() {
+      if (pausedRef.current) {
+        setPendingUpdates(c => c + 1)
+        return
+      }
+      load()
+      bumpHistory(t => t + 1)
+    }
+    s.onopen = () => {
+      connected.current = true; setSseUp(true)
+      if (!pausedRef.current) refresh()
+    }
+    s.onerror = () => {
+      connected.current = false; setSseUp(false)
+      if (session.enabled) {
+        request<Session>('/auth/session')
+          .then(res => { if (!res?.role) window.dispatchEvent(new Event('session-expired')) })
+          .catch(() => {})
+      }
+    }
+    s.onmessage = e => {
+      try {
+        const msg = JSON.parse(e.data)
+        if (Array.isArray(msg.changes) && msg.changes.length) {
+          if (pausedRef.current) setPendingUpdates(c => c + msg.changes.length)
+          else refresh()
+        }
+      } catch {}
+    }
+    load()
+    const t = window.setInterval(() => {
+      if (pausedRef.current) return
+      if (connected.current) load()
+      else refresh()
+    }, 5000)
+    return () => { s.close(); window.clearInterval(t) }
+  }, [session.enabled])
+
+  const history = page === 'Events' || page === 'Incidents'
+  const [cursors, turn] = useState<string[]>([])
+  const [result, put] = useState<PageResult<any>>()
+  const cursor = cursors.at(-1) || ''
+
+  useEffect(() => {
+    if (!history) return
+    let active = true
+    const query = new URLSearchParams({
+      deviceId: device,
+      state: page === 'Events' ? '' : state,
+      cursor,
+      limit: '15'
+    })
+    request<PageResult<any>>(`/history/${page.toLowerCase()}?${query}`)
+      .then(r => { if (active) { put(r); setHistoryError('') } })
+      .catch(e => { if (active) setHistoryError(e.message) })
+    return () => { active = false }
+  }, [page, device, state, cursor, cursor === '' ? historyTick : 0])
+
+  function reset() {
+    turn([]); put(undefined); show(undefined); traceId(''); inspect(undefined); setHistoryError(''); setDetailError('')
+  }
+
+  const list = result?.items || []
+  const selected = page === 'Incidents' && issue !== undefined && info?.incident?.id === issue ? info.incident as IncidentRow : undefined
+  const selectedId = selected?.id
+
+  useEffect(() => { if (selectedId !== undefined) detailPanel.current?.focus() }, [selectedId])
+
+  useEffect(() => {
+    let active = true
+    const path = page === 'Events' && trace ? `/events/${trace}` : page === 'Incidents' && issue ? `/incidents/${issue}` : ''
+    if (!path) { setDetailError(''); return }
+    request(path)
+      .then(x => { if (active) { show(x); setDetailError('') } })
+      .catch(e => { if (active) setDetailError(e.message) })
+    return () => { active = false }
+  }, [page, issue, trace, historyTick])
+
+  async function command(path: string, body: Record<string, any>, method = 'POST', successMsg?: string) {
+    lock(true); warn('')
+    try {
+      await request(path, body, method)
+      edit(undefined); write(''); bumpHistory(t => t + 1)
+      if (successMsg) pushToast(successMsg, 'success')
+    } catch (e) {
+      const msg = (e as Error).message
+      warn(msg); pushToast(msg, 'error'); bumpHistory(t => t + 1)
+    } finally {
+      await load(); lock(false)
+    }
+  }
+
+  async function bulkCommand(items: IncidentRow[], cmd: 'acknowledge' | 'resolve', bulkNote: string) {
+    lock(true); warn('')
+    const results = await Promise.allSettled(
+      items.map(inc => request(`/incidents/${inc.id}/${cmd}`, { note: bulkNote, expectedRevision: inc.revision }, 'POST'))
+    )
+    const okCount = results.filter(r => r.status === 'fulfilled').length
+    const failCount = results.length - okCount
+    if (failCount === 0) {
+      pushToast(`${cmd === 'acknowledge' ? 'Acknowledged' : 'Resolved'} ${okCount} incident${okCount === 1 ? '' : 's'}`, 'success')
+    } else {
+      const msg = `${okCount} succeeded, ${failCount} failed (one or more incidents changed).`
+      warn(msg)
+      pushToast(msg, 'error')
+    }
+    bumpHistory(t => t + 1)
+    await load()
+    lock(false)
+  }
+
+  // Keyboard shortcuts: Ctrl/Cmd+K = quick jump, r = refresh, 1-6 = switch tabs (ignored while typing)
+  useEffect(() => {
+    const tabs: PageName[] = VALID_PAGES.filter(p => p !== 'Admin' || isStrictAdmin)
+    function onKey(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen(o => !o)
+        return
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return
+      if (e.key === 'r' || e.key === 'R') {
+        setPendingUpdates(0)
+        load(); bumpHistory(t => t + 1); pushToast('Synced latest data', 'info')
+      } else if (e.key >= '1' && e.key <= '7') {
+        const target = tabs[Number(e.key) - 1]
+        if (target) navigate(target)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isStrictAdmin])
+
+  function navigate(p: PageName) {
+    go(p); reset(); warn(''); filter(''); setMobileNavOpen(false)
+  }
+
+  function openIncident(i: IncidentRow) {
+    if (page !== 'Incidents') navigate('Incidents')
+    if (issue === i.id) { detailPanel.current?.focus(); return }
+    write(''); setDetailError('')
+    inspect(i.id)
+  }
+
+  function openDevice(id: string) { select(id); navigate('Devices') }
+
+  const connText = !live ? 'Reconnecting · read only' : sseUp ? '● Connected' : '● Connected · polling'
+  const connTone = !live ? 'amber' : 'green'
+  const displayName = session.enabled ? (session.username || 'User') : 'Demo'
+  const avatarChar = displayName.charAt(0).toUpperCase()
+
+  const renderNavSection = (title: string, items: PageName[]) => (
+    <div className="space-y-1">
+      <p className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-widest text-slate-400">{title}</p>
+      {items.map(p => {
+        const active = p === page
+        const badge = p === 'Incidents' && data && data.open > 0
+          ? { val: data.open, cls: 'bg-[#FEF2F2] text-[#B91C1C]' }
+          : p === 'Health' && data && data.health.failed > 0
+            ? { val: data.health.failed, cls: 'bg-[#FEF2F2] text-[#B91C1C]' }
+            : null
+        return (
+          <button
+            key={p}
+            type="button"
+            aria-current={active ? 'page' : undefined}
+            onClick={() => navigate(p)}
+            className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+              active
+                ? 'bg-[#F0FDFA] text-[#0F766E] font-semibold border border-[#99F6E4]/80'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
+            }`}
+          >
+            <span className="flex items-center gap-2.5"><NavIcon name={p} />{p}</span>
+            {badge && <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums ${badge.cls}`}>{badge.val}</span>}
+          </button>
+        )
+      })}
+    </div>
+  )
+
+  return (
+    <div className="min-h-screen flex bg-[#F4F7FA]">
+      {/* Desktop fixed left sidebar */}
+      <aside className="hidden lg:flex lg:w-[244px] lg:shrink-0 lg:flex-col lg:sticky lg:top-0 lg:h-screen sidebar-surface">
+        <div className="flex items-center gap-2.5 px-5 py-4 border-b border-[#E2E8F0]">
+          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0F766E] text-white font-display text-sm font-bold" aria-hidden="true">◈</span>
+          <div className="leading-tight">
+            <b className="font-display text-sm font-bold tracking-[0.18em] text-slate-900 block">RELAY</b>
+            <span className="text-[11px] text-slate-500">Operations Console</span>
+          </div>
+        </div>
+        <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-4" aria-label="Main navigation">
+          {renderNavSection('Monitoring', monitoringItems)}
+          {renderNavSection('System', systemItems)}
+        </nav>
+        <div className="border-t border-[#E2E8F0] p-3 space-y-2">
+          <div className="flex items-center gap-2.5 rounded-lg bg-slate-50 px-2.5 py-2 border border-[#E2E8F0]">
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0F766E] text-white text-xs font-bold">{avatarChar}</span>
+            <div className="min-w-0 leading-tight">
+              <p className="text-xs font-semibold text-slate-900 truncate">{displayName}</p>
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-[#0F766E]">{session.role}</p>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Mobile / tablet slide-over sidebar drawer */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
+          <div className="fixed inset-0 bg-slate-900/40" onClick={() => setMobileNavOpen(false)} aria-hidden="true" />
+          <aside className="relative z-10 flex w-64 max-w-[82vw] flex-col bg-white shadow-2xl">
+            <div className="flex items-center justify-between px-4 py-3.5 border-b border-[#E2E8F0]">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#0F766E] text-white font-display text-xs font-bold">◈</span>
+                <b className="font-display text-sm tracking-[0.18em] text-slate-900">RELAY</b>
+              </div>
+              <button type="button" className="btn-secondary !min-h-[32px] !px-2.5 !text-xs" onClick={() => setMobileNavOpen(false)}>Close</button>
+            </div>
+            <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
+              {renderNavSection('Monitoring', monitoringItems)}
+              {renderNavSection('System', systemItems)}
+            </nav>
+          </aside>
+        </div>
+      )}
+
+      {/* Main content area */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Sticky light top header */}
+        <header className="panel-header sticky top-0 z-30">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-6">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                aria-label="Open menu"
+                className="btn-secondary lg:hidden !min-h-[36px] !px-2.5 !text-sm"
+                onClick={() => setMobileNavOpen(true)}
+              >
+                ☰
+              </button>
+              <div className="min-w-0">
+                <p className="hidden sm:block text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+                  Operations / {page}
+                </p>
+                <h1 className="font-display text-lg sm:text-xl font-semibold text-slate-900 truncate leading-tight">
+                  {page === 'Overview' ? 'Device operations' : page}
+                </h1>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                className="btn-secondary !min-h-[34px] !px-2.5 !text-xs hidden md:inline-flex items-center gap-2 text-slate-600"
+                title="Quick jump (Ctrl+K)"
+              >
+                <span>Search</span>
+                <kbd className="rounded border border-[#CBD5E1] bg-slate-50 px-1 py-0 text-[10px] font-semibold text-slate-500">Ctrl K</kbd>
+              </button>
+
+              <button
+                type="button"
+                onClick={togglePause}
+                aria-pressed={paused}
+                className={paused
+                  ? 'inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#FCD34D] bg-[#FFFBEB] px-2.5 text-xs font-semibold text-[#B45309] hover:bg-[#FEF3C7] cursor-pointer transition-colors'
+                  : 'btn-secondary !min-h-[34px] !px-2.5 !text-xs'}
+                title={paused ? 'Resume live SSE updates' : 'Pause live updates so rows do not jump'}
+              >
+                <span>{paused ? `Resume${pendingUpdates > 0 ? ` · ${pendingUpdates} new` : ''}` : 'Pause live'}</span>
+              </button>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setAlertsOpen(o => !o)}
+                  aria-expanded={alertsOpen}
+                  className={soundEnabled || browserAlertsEnabled
+                    ? 'inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] px-2.5 text-xs font-semibold text-[#0F766E] cursor-pointer'
+                    : 'btn-secondary !min-h-[34px] !px-2.5 !text-xs'}
+                  title="Configure browser & sound alerts"
+                >
+                  <span>Alerts</span>
+                  {(soundEnabled || browserAlertsEnabled) && <span className="h-1.5 w-1.5 rounded-full bg-[#0F766E]" aria-hidden="true" />}
+                </button>
+                {alertsOpen && (
+                  <div className="absolute right-0 mt-2 w-72 rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-xl z-40 space-y-3 text-xs">
+                    <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2">
+                      <b className="font-display text-sm text-slate-900">Alert notifications</b>
+                      <button type="button" className="text-slate-400 hover:text-slate-700 cursor-pointer" onClick={() => setAlertsOpen(false)}>Close</button>
+                    </div>
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <div>
+                        <p className="font-semibold text-slate-800">Sound chime</p>
+                        <p className="text-[11px] text-slate-500">Soft tone on newly opened incidents</p>
+                      </div>
+                      <input type="checkbox" checked={soundEnabled} onChange={e => setSoundEnabled(e.target.checked)} className="h-4 w-4 accent-[#0F766E] cursor-pointer" />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <div>
+                        <p className="font-semibold text-slate-800">Browser popup</p>
+                        <p className="text-[11px] text-slate-500">
+                          {notifPermission === 'unsupported' ? 'Not supported' : notifPermission === 'denied' ? 'Blocked in browser settings' : 'Notify while viewing another tab'}
+                        </p>
+                      </div>
+                      <input type="checkbox" checked={browserAlertsEnabled} onChange={toggleBrowserAlerts} className="h-4 w-4 accent-[#0F766E] cursor-pointer" />
+                    </label>
+                    <button
+                      type="button"
+                      className="btn-secondary !min-h-[32px] w-full !text-xs"
+                      onClick={() => {
+                        playAlertChime(true)
+                        if (browserAlertsEnabled) notifyBrowser('Relay test alert', 'Sound and browser notifications are working.')
+                        pushToast('Played test alert chime', 'info')
+                      }}
+                    >
+                      Test alert
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <StatusPill label={paused ? 'Paused' : connText} tone={paused ? 'amber' : connTone} dot={false} className="!text-[11px]" />
+              <span className="hidden xl:inline text-xs text-slate-500 tabular-nums">{formatTime(data?.now || 0)} ({TIMEZONE})</span>
+              <button type="button" title="Refresh data (shortcut: R)" className="btn-secondary !min-h-[34px] !px-2.5 !text-xs hidden sm:inline-flex" onClick={() => { setPendingUpdates(0); load(); bumpHistory(t => t + 1); pushToast('Refreshed snapshot', 'info') }}>
+                Refresh
+              </button>
+              <button type="button" className="btn-secondary !min-h-[34px] !px-2.5 !text-xs" onClick={() => setProfileOpen(p => !p)}>
+                {profileOpen ? 'Hide profile' : 'Profile'}
+              </button>
+              {session.enabled && (
+                <button type="button" className="btn-secondary !min-h-[34px] !px-2.5 !text-xs" onClick={logout}>
+                  Sign out
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Mobile quick tab strip so primary navigation works even without opening drawer */}
+          <nav className="flex gap-1 overflow-x-auto border-t border-[#E2E8F0] px-3 py-1.5 lg:hidden" aria-label="Quick navigation">
+            {[...monitoringItems, ...systemItems].map(p => (
+              <button
+                key={p}
+                type="button"
+                aria-current={p === page ? 'page' : undefined}
+                onClick={() => navigate(p)}
+                className={`shrink-0 rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+                  p === page ? 'bg-[#0F766E] text-white font-semibold' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {p}
+              </button>
+            ))}
+          </nav>
+        </header>
+
+        <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 sm:px-6 space-y-5">
+          {profileOpen && <ProfileDialog session={session} onClose={() => setProfileOpen(false)} onLogout={logout} />}
+          {message && <ErrorBanner message={message} />}
+
+          {/* Optional site filter row */}
+          {['Overview', 'Events', 'Incidents'].includes(page) && data && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-500">
+                {device ? `Filtered to device ${device}` : `Showing all ${data.devices.length} registered devices`}
+              </p>
+              <select
+                aria-label="Filter devices"
+                value={device}
+                onChange={e => { select(e.target.value); reset() }}
+                className="relay-input !min-h-[36px] !w-full sm:!w-auto sm:!min-w-[240px] sm:!max-w-[360px] pr-8"
+              >
+                <option value="">All sites</option>
+                {data.devices.map(d => <option key={d.id} value={d.id}>{d.site} · {d.id}</option>)}
+              </select>
+            </div>
+          )}
+
+          {!live && <StaleBanner hasData={!!data} onRetry={load} />}
+          {error && <ErrorBanner message={error} />}
+          {history && live && historyError && <ErrorBanner message={`Could not refresh the list. ${historyError}`} />}
+          {history && live && detailError && (
+            <ErrorBanner message={`Could not refresh details. ${detailError}`} onRetry={() => bumpHistory(t => t + 1)} />
+          )}
+
+          {!data ? (
+            <LoadingSkeleton rows={4} />
+          ) : (
+            <>
+              {page === 'Overview' && (
+                <OverviewPage
+                  data={data}
+                  selectedDevice={device}
+                  onSelectDevice={select}
+                  onOpenDevice={openDevice}
+                  onInspectIncident={openIncident}
+                  onQuickAcknowledge={inc => command(`/incidents/${inc.id}/acknowledge`, { note: '', expectedRevision: inc.revision }, 'POST', `Acknowledged incident #${inc.id}`)}
+                  onTraceEvent={id => { navigate('Events'); traceId(id) }}
+                  onGoToPage={p => navigate(p)}
+                  onQuickNewRule={() => { navigate('Rules'); edit({}) }}
+                  onSendDemo={(dev, value) => command('/events', {
+                    eventId: crypto.randomUUID(),
+                    deviceId: dev,
+                    timestamp: new Date().toISOString(),
+                    eventType: 'temperature',
+                    payload: { value, unit: 'C' }
+                  }, 'POST', `Sent ${value}°C to ${dev}`)}
+                  admin={admin}
+                  canAct={canAct}
+                  live={live}
+                  busy={busy}
+                />
+              )}
+
+              {page === 'Devices' && (
+                <DeviceDetailsPage
+                  data={data}
+                  selectedDevice={device}
+                  onSelectDevice={select}
+                  onInspectIncident={openIncident}
+                  onTraceEvent={id => { navigate('Events'); traceId(id) }}
+                  historyTick={historyTick}
+                  timeRange={timeRange}
+                  onTimeRangeChange={setTimeRange}
+                />
+              )}
+
+              {page === 'Incidents' && (
+                <IncidentDetailsPage
+                  incidents={list}
+                  allIncidents={data.incidents}
+                  result={result}
+                  allOpenCount={data.open}
+                  allAckCount={data.ack}
+                  stateFilter={state}
+                  onStateFilter={val => { filter(val); reset() }}
+                  onFilterDevice={devId => { select(devId); reset() }}
+                  selectedId={issue}
+                  detail={info}
+                  detailError={detailError}
+                  deliveries={data.health.deliveries}
+                  now={data.now}
+                  note={note}
+                  onNoteChange={write}
+                  canAct={canAct}
+                  live={live}
+                  busy={busy}
+                  detailPanelRef={detailPanel}
+                  onInspect={openIncident}
+                  onCloseDetail={() => { inspect(undefined); show(undefined); write('') }}
+                  onAction={(inc, cmd) => command(`/incidents/${inc.id}/${cmd}`, { note, expectedRevision: inc.revision }, 'POST', `${cmd === 'acknowledge' ? 'Acknowledged' : 'Resolved'} incident #${inc.id}`)}
+                  onBulkAction={bulkCommand}
+                  onTraceEvent={id => { navigate('Events'); traceId(id) }}
+                  onOpenDevice={openDevice}
+                  onNotify={msg => pushToast(msg, 'success')}
+                />
+              )}
+
+              {page === 'Events' && (
+                <EventsPage
+                  events={list}
+                  result={result}
+                  now={data.now}
+                  timeRange={timeRange}
+                  onTimeRangeChange={setTimeRange}
+                  traceId={trace}
+                  traceDetail={info}
+                  onTrace={traceId}
+                  onCloseTrace={() => { traceId(''); show(undefined) }}
+                  onOpenIncident={incId => { navigate('Incidents'); inspect(incId) }}
+                  onNotify={msg => pushToast(msg, 'success')}
+                />
+              )}
+
+              {history && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={!cursors.length}
+                    onClick={() => { turn(cursors.slice(0, -1)); show(undefined); inspect(undefined); traceId('') }}
+                  >
+                    ← Newer
+                  </button>
+                  <span className="text-sm text-slate-600 tabular-nums">Page {cursors.length + 1}</span>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={!result?.nextCursor}
+                    onClick={() => { turn([...cursors, result!.nextCursor!]); put(undefined); show(undefined); inspect(undefined); traceId('') }}
+                  >
+                    Older →
+                  </button>
+                </div>
+              )}
+
+              {page === 'Rules' && (
+                <RulesPage
+                  rules={data.rules}
+                  devices={data.devices}
+                  admin={admin}
+                  live={live}
+                  busy={busy}
+                  draft={draft}
+                  onEdit={edit}
+                  onSave={(body, editingId) => command(`/rules${editingId ? '/' + editingId : ''}`, body, editingId ? 'PATCH' : 'POST', editingId ? `Updated rule #${editingId}` : 'Created new rule')}
+                />
+              )}
+
+              {page === 'Health' && (
+                <HealthPage
+                  health={data.health}
+                  admin={admin}
+                  isStrictAdmin={isStrictAdmin}
+                  authEnabled={session.enabled}
+                  live={live}
+                  busy={busy}
+                  onToggleReceiver={() => command('/demo/receiver?enabled=' + !data.health.receiver, {}, 'POST', data.health.receiver ? 'Demo inbox paused' : 'Demo inbox restored')}
+                  onGoToAdmin={() => navigate('Admin')}
+                />
+              )}
+
+              {page === 'Admin' && isStrictAdmin && (
+                <div className="space-y-5 page-enter">
+                  <DeviceAdminPanel devices={data.devices} live={live} onChanged={() => { bumpHistory(t => t + 1); load() }} />
+                  <Card className="p-4 sm:p-5">
+                    <RecoveryPanel receiver={!!data.health.receiver} live={live} tick={historyTick} onChanged={() => { bumpHistory(t => t + 1); load() }} />
+                  </Card>
+                </div>
+              )}
+            </>
+          )}
+        </main>
+      </div>
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        pages={allNavItems}
+        devices={data?.devices || []}
+        incidents={data?.incidents || []}
+        rules={data?.rules || []}
+        now={data?.now || Date.now()}
+        onNavigate={navigate}
+        onOpenDevice={openDevice}
+        onOpenIncident={openIncident}
+        onOpenRules={() => navigate('Rules')}
+      />
+      <ToastContainer toasts={toasts} onDismiss={id => setToasts(prev => prev.filter(t => t.id !== id))} />
+    </div>
+  )
+}
+
+createRoot(document.getElementById('root')!).render(<SessionGate />)
