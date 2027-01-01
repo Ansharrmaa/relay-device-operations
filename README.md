@@ -1,37 +1,103 @@
-# Appscrip • Relay operations
+# Relay | Real-time device operations
 
-Independent applications, one repository. The React site calls /api/v1 through a proxy. The Java API talks to MySQL. The simulator is optional and runs separately.
+An operator monitors three simulated devices, defines rules and investigates incidents. Acknowledge means someone has taken responsibility. After checking the equipment, record the repair and resolve the incident. The software tracks that work. It does not repair the hardware.
 
-## Local Windows setup
-Use JDK 21+, Maven 3.9, Node 22 and MySQL Server 8. The included MySQL launcher assumes mysql.exe and mysqld.exe in the same folder on PATH. From the project root open separate PowerShell terminals.
+| Component | Location | Role |
+| --- | --- | --- |
+| Dashboard | [frontend](frontend/) | React and TypeScript, live updates and HTTP fallback |
+| API and worker | [backend](backend/) | Java 21, Spring Boot, validation, rules and background processing |
+| Storage | [compose.yaml](compose.yaml) | MySQL 8.4 with a persistent volume |
+| Device simulator | [simulator/Simulator.java](simulator/Simulator.java) | Required part of the assignment. Run it separately to demonstrate offline buffering and replay. |
 
-1. Database — run .\local-db.ps1 only when the project database is stopped. It starts a private MySQL data directory in .local on 127.0.0.1:33841. Keep this folder private. It contains data and credentials. Wait for ready for connections.
-2. Backend — run .\backend\run.ps1 from the root. Check http://127.0.0.1:8096/actuator/health/readiness and http://127.0.0.1:8096/api/v1/overview. No frontend build is required.
-3. Frontend — run npm.cmd --prefix frontend ci once, then npm.cmd --prefix frontend run dev. Open http://127.0.0.1:5173. The dev proxy targets the API on 8096.
-4. Optional simulator — java simulator/Simulator.java in an interactive terminal. Type D2 off, D2 on, D1 high, D3 smoke, D1 repeat, D1 burst or quit. Each active device normally produces one reading every five seconds. A .simulator folder retains unconfirmed messages.
-5. Stop simulator, frontend, API and finally database with Ctrl+C in their launching terminals. If already running, use the links instead of starting duplicates.
+Start with the [implemented architecture, test record and trade-offs](docs/08-Submission.md). The [HLD](docs/01-High-Level-Design.md) explains the earlier design choices and alternatives.
 
-## Three-minute demo
-- Stop automatic sampling for a predictable walkthrough. On Overview choose Delhi. Send 75, 95 and 96°C. Open Incidents. The original 80°C rule groups the two high readings into one case with two links.
-- Inspect, acknowledge, then send 72°C. The human resolves the incident from the incident detail. Check Health for delivery status.
-- In Rules create an inactivity rule for D2 with a 30-second duration. Start the simulator, wait for first contact and enter D2 off. After 40 seconds inspect the case, then enter D2 on and check replay. The dashboard badge uses a separate fixed 30-second threshold.
-- Health can pause the simulated receiver. A new alert stays visible while delivery retries. Restore the receiver before the last retry.
+## 1. Start the platform
 
-## Independent deployment
-Docker Engine and Compose were tested on Ubuntu in WSL 2. From Windows PowerShell in this project run .\docker-local.ps1 up for the first build. Open http://127.0.0.1:5183/ and use port 8106 for the API. The launcher uses its own Compose project, credentials and MySQL volume, so the native setup above can run independently. See docs/10-Docker.md for lifecycle commands and verification.
+Choose one setup. Run commands from the directory containing `compose.yaml`. Install a JDK 21 or newer on the host for the simulator. Docker builds both applications, so the Docker paths require no local Node, Maven or MySQL installation. Use a private machine with the listed ports free. The demo has no login or device credentials.
 
-For other Docker hosts (macOS / Linux / Windows), copy `.env.example` to `.env`, set `OPS_PASSWORD` to a strong private value (keep `OPS_DEMO=false` outside local demos), and run:
+### Docker Compose on Linux, macOS or Windows
+
+Use Docker Engine with Compose v2 and access to the image and dependency registries on first build. Start in a new extraction of the source. Copy the example once.
 
 ```sh
-docker compose --env-file .env up --build
+cp .env.example .env
 ```
 
-The default configuration uses ports `5173` and `8096`, waits until backend readiness passes before starting nginx, and disables demo controls. Override `UI_PORT` and `API_PORT` in `.env` to avoid conflicts. Use `docker compose down` to stop without deleting the volume.
+In PowerShell use `Copy-Item .env.example .env`. Edit `.env` before starting.
+
+- Set `OPS_PASSWORD` to a new private random value, such as 32 random hexadecimal characters. Keep this value with the database volume. Never submit the file.
+- For the local walkthrough below set `OPS_DEMO=true`. This enables the reading buttons and the demo inbox controls. The default `false` keeps those controls hidden. Re-run the startup command after changing the setting.
+- Leave `UI_PORT=5173` and `API_PORT=8096` unless they are occupied. Use the chosen ports in all URLs below.
+
+```sh
+docker compose --env-file .env up -d --build --wait
+docker compose --env-file .env ps
+```
+
+Open [the dashboard](http://127.0.0.1:5173/) and [API readiness](http://127.0.0.1:8096/actuator/health/readiness). Expect three registered devices and status `UP`. On an empty database the devices show **Never seen** until the first reading. Check [the proxied overview](http://127.0.0.1:5173/api/v1/overview) if the page loads without data.
+
+To inspect startup failures run `docker compose --env-file .env logs --tail 60 backend frontend`. Stop with `docker compose --env-file .env down`. This retains the MySQL volume.
+
+### Windows with Docker Engine already installed inside WSL Ubuntu
+
+For this alternative run the bundled launcher in PowerShell. It uses the Ubuntu distribution and a separate Compose project. It creates private credentials under `.local/` and enables local demo controls automatically.
+
+```powershell
+.\docker-local.ps1 up
+.\docker-local.ps1 verify
+```
+
+Open [the WSL dashboard](http://127.0.0.1:5183/). The API listens on port **8106**. Stop with `.\docker-local.ps1 down`. See [Docker notes](docs/10-Docker.md) for lifecycle and storage details.
+
+### Windows without Docker
+
+Use JDK 21+, Maven 3.9, Node 22 and MySQL Server 8 with `mysql.exe` and `mysqld.exe` on PATH. In separate PowerShell terminals run the following in order.
+
+1. Run `.\local-db.ps1` once and wait for ready for connections on port 33841. It creates a private database in `.local/`.
+2. Run `.\backend\run.ps1`. Check [readiness](http://127.0.0.1:8096/actuator/health/readiness).
+3. Run `npm.cmd --prefix frontend ci`, then `npm.cmd --prefix frontend run dev`. Open [the local dashboard](http://127.0.0.1:5173/). The native development configuration enables demo controls.
+4. After the walkthrough, stop the simulator first, then the frontend, API and database with Ctrl+C in their terminals.
+
+## 2. Walk through an incident
+
+On a fresh local demo with the simulator still stopped, select **D1** on Overview.
+
+1. Send **75°C**. The default temperature rule triggers above 80°C. No incident opens.
+2. Send **95°C** and **96°C**. Wait for the first case to show two matches. Select **Inspect** to see both readings and the rule version.
+3. Select **Acknowledge**. In Overview send **72°C** to represent recovery. Return to Incidents, inspect the acknowledged case, add a repair note and choose **Confirm resolution**.
+4. Open Health to inspect delivery. The receiver writes to a local MySQL inbox. No email or SMS leaves this application. To demonstrate a failure, pause the inbox, create a new incident, then restore it promptly. The worker retries after about 1, 5 and 30 seconds. Exhausted retries are recorded as failed. The incident remains visible throughout.
+
+## 3. Run the required simulator
+
+The initial dashboard check can run alone. For the full evaluation, launch the Java simulator on the host in a separate terminal. Use the port of the **backend**, including `/api/v1` in the address.
+
+**Standard Compose or native Windows** uses port 8096 by default.
+
+```sh
+java simulator/Simulator.java
+```
+
+**WSL launcher** uses port 8106. In PowerShell run both lines together.
+
+```powershell
+$env:API_URL='http://127.0.0.1:8106/api/v1'
+java simulator/Simulator.java
+```
+
+For a custom port in a POSIX shell use `API_URL=http://127.0.0.1:8096/api/v1 java simulator/Simulator.java` with your port. A previously set `API_URL` overrides the default. Keep the same terminal and working directory during the demonstration.
+
+1. Wait for D1, D2 and D3 to send readings. Each device samples every five seconds.
+2. Create an enabled **No contact** rule for D2 with a duration of **30 seconds**. Type `D2 off` in the simulator terminal. Watch the buffered count grow. One inactivity incident should appear after the threshold and the next worker scan.
+3. Wait at least three minutes for the extended demonstration. Enter `D2 on`. The heartbeat restores contact and the saved events replay. Check Events for replay entries and Health for a drained queue. A fresh sample can arrive during the drain.
+4. Try `D1 high`, `D1 repeat` or `D1 burst`. A repeat reuses the event ID. To test `D3 smoke`, first create a **Smoke detected** rule. Enter `quit` to stop. Disable the inactivity rule when finished.
+
+The dashboard's offline badge uses a fixed 30-second threshold. Rule durations are independently configurable. Superseded readings and samples already over 60 seconds old at receipt stay in history without opening a live incident. See [the protocol and limitations](docs/08-Submission.md).
+
+## 4. Verify or deploy
+
+- [Reproduce the API, browser, restart and three-minute replay tests](docs/08-Submission.md#reproduce-tests-safely). These tests write fixtures. Use a disposable database.
+- [Deploy the frontend](frontend/README.md) and [deploy the backend](backend/README.md) separately. Route `/api/` to the backend and disable HTTP buffering for the event stream.
+- [Deployment, monitoring and scaling](docs/08-Submission.md#deployment-decision) and [demo rehearsal](docs/09-Interview.md).
 
 ## Upgrade and recovery
 The original four tables stay untouched. On initial startup in an existing database, the new schema imports devices, readings, cases and evidence in one transaction. install_history records successful import. Old and new applications must not write concurrently. Archive the database before the first upgrade. Rehearse restore on another instance. A rollback to old tables lacks new readings, so export new data and reconcile before rolling back. A fresh empty database gets the same three devices and an 80°C default rule.
-
-## Tests
-Use a separate test database and a dedicated API with demo mode enabled and no active incidents, simulator or other writers. Set TEST_API to its full URL ending in /api/v1 and run node tests/workflow.mjs. It writes fixtures, changes demo receiver state and creates disabled test rules. Do not run against client data. The restart test requires a packaged JAR, JAVA_HOME, OPS_PASSWORD and SPRING_DATASOURCE_URL pointing to an isolated MySQL instance on 127.0.0.1:33842. Stop the test API first, then run node tests/restart.mjs from the project root.
-
-Review docs/07-Implementation.md for differences between planning and implementation.

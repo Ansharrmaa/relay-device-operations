@@ -1,7 +1,7 @@
 const {chromium}=require('playwright-core')
 const assert=require('node:assert/strict')
 const url=process.env.TEST_UI || 'http://127.0.0.1:4173/'
-assert(['http://127.0.0.1:4173/','http://127.0.0.1:5183/'].includes(url),'Use the isolated preview or Docker demo')
+assert(['http://127.0.0.1:4173/','http://127.0.0.1:5183/','http://127.0.0.1:15183/'].includes(url),'Use the isolated preview or Docker demo')
 const button=(p,name)=>p.getByRole('button',{name,exact:true})
 async function main(){
  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true})

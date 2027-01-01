@@ -84,29 +84,33 @@ function App(){
  const [error,warn]=useState(''),[busy,lock]=useState(false),[live,online]=useState(false),[sseUp,setSseUp]=useState(false)
  const [trace,traceId]=useState(''),[state,filter]=useState('')
  const [historyTick,bumpHistory]=useState(0)
+ const [historyError,setHistoryError]=useState(''),[detailError,setDetailError]=useState('')
+ const detailPanel=useRef<HTMLElement>(null)
  const connected=useRef(false),seq=useRef(0)
  async function load(){
   const n=++seq.current
   try{
     const snapshot=await request('/overview')
     if(n===seq.current){update(snapshot);online(true);setSseUp(connected.current)}
-  }catch{online(false);setSseUp(false)}
+  }catch{if(n===seq.current){online(false);setSseUp(false)}}
  }
  useEffect(()=>{
   const s=new EventSource(api+'/stream')
-  s.onopen=()=>{connected.current=true;setSseUp(true);load()}
+  // A new stream does not replay changes missed while disconnected.
+  function refresh(){
+    load()
+    bumpHistory(t=>t+1)
+  }
+  s.onopen=()=>{connected.current=true;setSseUp(true);refresh()}
   s.onerror=()=>{connected.current=false;setSseUp(false)}
   s.onmessage=e=>{
     try{
       const msg=JSON.parse(e.data)
-      if(Array.isArray(msg.changes)&&msg.changes.length){
-        load()
-        bumpHistory(t=>t+1)
-      }
+      if(Array.isArray(msg.changes)&&msg.changes.length)refresh()
     }catch{}
   }
   load()
-  const t=setInterval(load,5000)
+  const t=setInterval(()=>connected.current?load():refresh(),5000)
   return ()=>{s.close();clearInterval(t)}
  },[])
  const history=page==='Events'||page==='Incidents'
@@ -117,28 +121,38 @@ function App(){
    if(!history)return
    let active=true
    const query=new URLSearchParams({deviceId:device,state:page==='Events'?'':state,cursor,limit:'15'})
-   request('/history/'+page.toLowerCase()+'?'+query).then(r=>{if(active)put(r)}).catch(e=>{if(active)warn(e.message)})
-   // Only auto-refresh page 1 on real change events so older pages stay steady while reading.
+   request('/history/'+page.toLowerCase()+'?'+query)
+     .then(r=>{if(active){put(r);setHistoryError('')}})
+     .catch(e=>{if(active)setHistoryError(e.message)})
+   return ()=>{active=false}
+   // Keep older pages stable. Only the first page follows the feed.
  },[page,device,state,cursor,cursor===''?historyTick:0])
- function reset(){turn([]);put(undefined);show(undefined);traceId('');inspect(undefined)}
+ function reset(){turn([]);put(undefined);show(undefined);traceId('');inspect(undefined);setHistoryError('');setDetailError('')}
  const list=result?.items||[]
- const current=list.find(i=>i.id===issue)||data?.incidents.find(i=>i.id===issue)
+ const selected=page==='Incidents'&&issue!==undefined&&info?.incident?.id===issue?info.incident:undefined
+ const selectedId=selected?.id
+ useEffect(()=>{
+   if(selectedId!==undefined)detailPanel.current?.focus()
+ },[selectedId])
  useEffect(()=>{
    let active=true
    const path=page==='Events'&&trace?'/events/'+trace:page==='Incidents'&&issue?'/incidents/'+issue:''
-   if(path)request(path).then(x=>{if(active)show(x)}).catch(e=>warn(e.message))
+   if(!path){setDetailError('');return}
+   request(path).then(x=>{if(active){show(x);setDetailError('')}})
+     .catch(e=>{if(active)setDetailError(e.message)})
    return ()=>{active=false}
- },[page,issue,trace,current?.revision,data?.events.find(e=>e.id===trace)?.status])
+ },[page,issue,trace,historyTick])
  async function command(path:string,body:Row,method='POST'){
    lock(true);warn('')
    try{await request(path,body,method);edit(undefined);write('');bumpHistory(t=>t+1)}
-   catch(e){warn((e as Error).message)}
+   catch(e){warn((e as Error).message);bumpHistory(t=>t+1)}
    finally{await load();lock(false)}
  }
  function navigate(p:string){go(p);reset();warn('');filter('')}
  function open(i:Row){
    if(page!=='Incidents')navigate('Incidents')
-   if(issue!==i.id)write('')
+   if(issue===i.id){detailPanel.current?.focus();return}
+   write('');setDetailError('')
    inspect(i.id)
  }
  const overview=page==='Overview'
@@ -153,6 +167,8 @@ function App(){
  {['Overview','Devices','Events','Incidents'].includes(page)&&<select aria-label="Filter devices" value={device} onChange={e=>{select(e.target.value);reset()}}><option value="">All sites</option>{data?.devices.map(d=><option key={d.id} value={d.id}>{d.site} · {d.id}</option>)}</select>}</div>
  {!live&&<p role="status">{data?'Connection interrupted. Last saved view shown.':'Connecting to the operations API…'} {!data&&<button type="button" className="plain" onClick={load}>Retry</button>}</p>}
  {error&&<p role="alert">{error}</p>}
+ {history&&live&&historyError&&<p role="alert">Could not refresh the list. {historyError}</p>}
+ {history&&live&&detailError&&<p role="alert">Could not refresh details. {detailError} <button onClick={()=>bumpHistory(t=>t+1)}>Retry</button></p>}
  {data&&<>
  {overview&&<div className="stats">{[['Registered',data.devices.length],['Online',onlineCount+' / '+data.devices.length],['Offline',offlineCount],['Never seen',neverSeenCount],['Open',data.open],['Acknowledged',data.ack],['Events · 5 min',data.recent]].map(([k,v])=><article key={k}><small>{k} · fleet</small><h2>{v}</h2></article>)}</div>}
  {(overview||page==='Devices')&&<section><h3>Device status</h3>
@@ -165,16 +181,19 @@ function App(){
  {[75,95,96,72].map(value=><button key={value} onClick={()=>command('/events',{eventId:crypto.randomUUID(),deviceId:device||'D1',timestamp:new Date().toISOString(),eventType:'temperature',payload:{value,unit:'C'}})}>Send {value}°C</button>)}</fieldset></section>}
  {(overview||page==='Incidents')&&<section><div className="row"><h3>{overview?'Needs attention':'Recent incidents'}</h3>
  {!overview&&<select value={state} aria-label="Incident state" onChange={e=>{filter(e.target.value);reset()}}><option value="">All states</option>{['OPEN','ACKNOWLEDGED','RESOLVED'].map(s=><option key={s}>{s}</option>)}</select>}</div>
- {!incidents.length&&<p>No incidents for this view.</p>}
- {incidents.map(i=><div key={i.id}>
- <div className="row"><b>#{i.id} · {i.device} · {i.name}</b><strong className={i.state==='OPEN'?'hot':''}>{i.state}</strong><span>{i.matches} matches · {i.delivery||'Imported'}</span><button onClick={()=>open(i)}>Inspect</button></div>
- {issue===i.id&&info&&info.incident?.id===i.id&&<article>
- <b>Rule {i.rule_id} v{i.opening_version} · opened {time(i.opened)}</b>
+ {issue!==undefined&&!selected&&!detailError&&<p>Loading incident #{issue}…</p>}
+ {selected&&info&&<article ref={detailPanel} tabIndex={-1} aria-label={'Incident #'+selected.id}>
+ <div className="row"><b>#{selected.id} · {selected.device} · {selected.name}</b>
+ <strong className={selected.state==='OPEN'?'hot':''}>{selected.state}</strong>
+ <button className="plain" onClick={()=>{inspect(undefined);show(undefined);write('')}}>Close details</button></div>
+ <b>Rule {selected.rule_id} v{selected.opening_version} · opened {time(selected.opened)}</b>
  {info.evidence.map((e:Row)=><p key={e.id}>{time(e.checked)} · {e.reason} · {e.sample?formatValue(e.metric,e.reading)+' · '+e.sample:'Last contact '+time(e.last_contact)}</p>)}
  {info.actions.map((a:Row)=><p key={a.state}>{time(a.acted)} · {a.actor} · {a.state}{a.note?' · '+a.note:''}</p>)}
  {(()=>{const w=resolutionWarning(info,data.now);return w?<p role="status" className="hot">{w}</p>:null})()}
- {i.state!=='RESOLVED'&&<fieldset disabled={busy||!live}><input aria-label="Note" placeholder="Optional note" maxLength={500} value={note} onChange={e=>write(e.target.value)}/>
- <button onClick={()=>command('/incidents/'+i.id+(i.state==='OPEN'?'/acknowledge':'/resolve'),{note,expectedRevision:i.revision})}>{i.state==='OPEN'?'Acknowledge':'Confirm resolution'}</button></fieldset>}</article>}</div>)}</section>}
+ {selected.state!=='RESOLVED'&&<fieldset disabled={busy||!live||!!detailError}><input aria-label="Note" placeholder="Optional note" maxLength={500} value={note} onChange={e=>write(e.target.value)}/>
+ <button onClick={()=>command('/incidents/'+selected.id+(selected.state==='OPEN'?'/acknowledge':'/resolve'),{note,expectedRevision:selected.revision})}>{selected.state==='OPEN'?'Acknowledge':'Confirm resolution'}</button></fieldset>}</article>}
+ {!incidents.length&&(overview||result)&&<p>No incidents for this view.</p>}
+ {incidents.map(i=><div key={i.id} className="row"><b>#{i.id} · {i.device} · {i.name}</b><strong className={i.state==='OPEN'?'hot':''}>{i.state}</strong><span>{i.matches} matches · {i.delivery||'Imported'}</span><button onClick={()=>open(i)}>Inspect</button></div>)}</section>}
 
  {(overview||page==='Events')&&<section><h3>{overview?'Latest arrivals':'Event history'}</h3>
  {page==='Events'&&result&&!list.length&&<p>No readings for this selection.</p>}

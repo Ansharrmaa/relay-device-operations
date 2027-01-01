@@ -1,8 +1,10 @@
 # Relay submission guide
-Appscrip • Milestone 3 • Local evaluation
+
+Appscrip Forward Deployed Engineer assignment · Local prototype
 
 ## What to open
-Use the repository README for Windows setup and the two service READMEs for independent builds. The working dashboard runs at http://127.0.0.1:5173 and the API at http://127.0.0.1:8096. The Java simulator is optional. Avoid testing with client data.
+
+Start with the [README](../README.md) for the platform and required Java device simulator. Standard Compose uses ports 5173 and 8096. The Windows WSL launcher uses 5183 and 8106. Use private test data only.
 
 ## Actual architecture
 
@@ -17,7 +19,16 @@ flowchart LR
     Api -->|dedicated sse-publisher thread| Proxy
 ```
 
-The API and worker share a process, while SSE broadcasting runs on its own dedicated `sse-publisher` thread so a slow browser tab cannot starve background jobs. The browser is built independently. The live stream signals changed records (coalescing large backlogs into `snapshot.refresh`) and falls back to 5-second HTTP polling so the dashboard remains usable even if SSE is blocked by a proxy. MySQL stores accepted readings before returning `202`. Worker transactions lock `fleet` before `samples` and commit decisions, evidence, and notification work together; `Api.accept()` retries transient deadlocks with fresh transactions. Each notification runs in its own short transaction so one failure never rolls back other delivered alerts. The demo inbox runs within MySQL and does not test real external email/SMS delivery.
+The Java process handles HTTP requests and schedules the worker. A dedicated thread publishes Server-Sent Events (SSE). MySQL stores accepted readings before HTTP 202. The worker locks the device before the sample and commits decisions, evidence and pending notifications together. A separate transaction delivers each notification. This simplifies deployment and operations for a small site. The trade-off is that an API restart temporarily stops processing too.
+
+## Protocol and recovery guarantees
+
+1. **Device to API.** Each simulated device creates a UUID and stores its JSON in a local buffer file before sending HTTP POST to `/api/v1/events`. A temperature payload uses `value` and `unit` (C). Battery uses percent. Smoke uses a boolean `detected`. The [simulator](../simulator/Simulator.java) samples every five seconds.
+2. **Duplicates.** The device keeps unconfirmed data and retries using the original ID. The database primary key limits each ID to one stored sample. Identical retries receive 200. Conflicting reuse receives 409. This is a guarantee about stored readings. An external recipient might still receive duplicate notifications without its own idempotency mechanism.
+3. **Offline devices.** Sampling continues while disconnected. A fresh heartbeat on reconnect updates contact, then queued readings replay with their original timestamps. Replays do not count as fresh contact. A drain handles up to 120 files at a time. Pending files remain for later attempts. Permanent rejections and repeated 500, 502 or 504 responses can move files to `.bad` for inspection.
+4. **Worker recovery.** Committed pending work survives a Java restart. Transient deadlocks are retried. Persistently failing jobs appear in Health. An operator can inspect the sample, rule version, decision and case evidence.
+5. **Dashboard recovery.** SSE signals committed changes. With the stream unavailable, five-second HTTP polling refreshes the overview, visible first history page and selected detail. Reopening the stream also triggers a refresh, even with no new message. Older pages remain stable. A full connection loss leaves the previous view readable and disables actions. An incident is loaded by ID, independently of the current page. Edits submit the displayed revision.
+6. **Notification boundary.** Delivery goes to a simulated recipient inbox in the same MySQL database. Pausing the receiver exercises retry scheduling without contacting another service. It cannot prove email or SMS delivery, provider timeouts or a provider's duplicate handling. Production delivery would need a provider adapter, incident-based idempotency, an escalation policy and a way to requeue failures.
 
 ## Key policy decisions
 - **Delayed / replayed hazardous readings (>60s old or older than latest sample):** Stored in history with reason `History only` and no live alert, preventing reconnect bursts from flooding operators. For safety-critical hardware, add a separate client-approved "retrospective alert" flag rather than silently suppressing hazards.
@@ -41,30 +52,46 @@ All business routes use /api/v1. Read the design documents as intended scope. Th
 | Support | GET /operations | Pending, failed, last worker run and recent notifications. |
 | Fault simulation | POST /demo/receiver?enabled=false | Local demo only. Restore with enabled=true. |
 
-Occurrence and receipt times in responses are epoch milliseconds. Existing short list endpoints remain for compatibility. The history endpoints sort by timestamp and ID. A cursor remains stable for a static dataset. Under live writes, refresh the first page for newer items. Validation errors include a request identifier. This is not end-to-end distributed tracing.
+Occurrence and receipt times in responses are epoch milliseconds. Existing short list endpoints remain for compatibility. The history endpoints sort by timestamp and ID. A cursor remains stable for a static dataset. During live writes the first page refreshes automatically. Return to page one for newer items. Validation errors include a request identifier. This is not end-to-end distributed tracing.
 
 ## Verification record
-Environment used: Windows, Java 24 targeting Java 21, Spring Boot 3.4.5, MySQL 8.0.46, Node 22, Chrome. The application and test databases used separate local servers.
 
-| Check | Observed result |
-|---|---|
-| JUnit / MockMvc unit suite (`backend/src/test`) | 7/7 passed (both native Java 24→21 and inside JDK 21 Docker build): 16 KB/64 KB limits, error envelope (`503`/`500` without SQL leaks), `EVT_1001` underscore IDs, `95.0000` decimals, dynamic device IDs, missing `expectedVersion -> 422`, battery bounds, and readiness probe `503`/`200`. |
-| Maven package and frontend production build | Both passed (`tsc --noEmit --strict` + `vite build`, `mvn -B -f backend/pom.xml package`, `javac --release 21 simulator/Simulator.java`). |
-| Expanded workflow suite (`tests/workflow.mjs`) | Passed threshold boundary, `EVT_` underscore ID, unknown device `404`, **10× concurrent identical `eventId` race (1×202, 9×200)**, conflicting ID `409`, grouping, retry, evidence, transition history, `smoke_detected` false/true, `battery` `LT` fleet rule, missing `expectedVersion -> 422`, stale edit `409`, inactivity dedup **and re-alert after fresh contact**, 100-event burst, and late replay. |
-| Contract suite (`tests/contracts.mjs`) | 449 distinct events and 23 incidents traversed at page size 7 with no duplicates. Invalid cursor, filter, size (`413`), and version checks passed. |
-| Chrome E2E (`tests/browser.cjs`) | Passed pagination, cross-window live updates, offline control blocking, reconnect recovery, resolution, and 390 px mobile widths across all six screens. |
-| Restart test (`tests/restart.mjs`) | Confirmed accepted `PENDING` reading survives JVM shutdown with worker disabled and completes after restart. (Not a forced mid-transaction crash.) |
-| Docker Compose (`relaylocal`) | Built with `dependency:go-offline` caching, ran 7/7 JUnit tests inside Docker, passed `backend` healthcheck before starting nginx, served `5183`/`8106`, and persisted data across container recreation (see `docs/10-Docker.md`). |
-| GitHub Actions CI | Run `53163827922` passed on Node 22 frontend build, JDK 21 backend + simulator build, and Docker Compose + image builds. |
+The release checks used local Docker Compose on Ubuntu under WSL 2, MySQL 8.4, Chrome and Node 22. The separate native Java build used JDK 24 targeting Java 21. These are observed checks on test data, not a capacity guarantee.
+
+| Check | Result |
+| --- | --- |
+| Java, React and simulator | Seven Java unit tests passed. The Windows Maven run supplied Mockito as a Java agent because automatic attachment stalled. Strict TypeScript and the Vite production build passed. The Java simulator ran from source. |
+| Workflow | Ten concurrent submissions of one ID produced one acceptance and nine duplicates. Conflicting IDs, rule boundaries, delayed data, 100-event burst, smoke and battery rules, stale edits, inactivity grouping, notification retry and resolution passed. |
+| API contracts | The fresh workflow dataset returned 108 distinct events and six incidents across pages. Invalid filters and cursors, size and version checks passed. |
+| Browser | Event pagination, two-window changes, read-only actions offline, recovery, resolution and six screens at 390 px passed. |
+| History recovery | Chrome received changes to both Events and Incidents with the event stream blocked. A separate heartbeat-only stream reconnection refreshed the history without a new change message. |
+| Older incident | From Overview, Chrome opened the oldest of 17 open cases. The evidence matched, the draft survived a new incident, and acknowledgement and resolution updated the selected case. |
+| Three-minute device outage | D2 stopped reporting for 181 seconds and buffered 36 distinct readings. One inactivity incident opened. After reconnecting, all 36 IDs reached COMPLETED. The test resent all 36 original payloads, confirmed 36 duplicate responses and found one stored row per ID. Health showed zero failed jobs. |
+| Restart | An event accepted while the worker was disabled remained pending across a Java process restart and completed with the worker enabled. A forced crash inside a transaction is untested. |
+
+The simulator keeps sampling while its queue drains. Two additional readings were captured during recovery in the recorded test. MySQL held 38 distinct completed rows with the replay flag. The test compares the 36 IDs saved before reconnection individually, so it can detect a missing buffered event even if a new one arrives.
 
 ## Reproduce tests safely
-Use a separate database at 127.0.0.1:33842 with its own operations schema. Set SPRING_DATASOURCE_URL and OPS_PASSWORD for that instance and SERVER_PORT=8097 in the isolated backend terminal. Run a single test API and leave the simulator stopped. Do not use a public or client database.
 
-1. Start the isolated API with local demo mode enabled. Verify no open incidents. Set TEST_API=http://127.0.0.1:8097/api/v1 in the test terminal.
-2. Run node tests/workflow.mjs to create fixtures and exercise business behavior. Run node tests/contracts.mjs after the queue drains.
-3. In frontend run npm ci and npm run build. Set API_TARGET=http://127.0.0.1:8097, then npm run preview on 4173. Confirm the preview points to test data.
-4. In the tests directory install playwright-core locally with npm install --no-save playwright-core. Set CHROME_PATH if needed. Run node browser.cjs. It creates and closes a demo incident. Use only an isolated instance with no other active cases.
-5. For the separate restart exercise stop the test API and follow the root README. The script starts the packaged JAR twice.
+Use a new extraction and a dedicated Compose project with a fresh volume. Do not aim these tests at an operator's local demo, client data or a public system. They write events, create rules and exercise the receiver. Keep other writers and the interactive simulator stopped.
+
+1. In that extraction configure a private `.env` as in the README. Set `OPS_DEMO=true`, `API_PORT=18106` and `UI_PORT=15183`. Run `docker compose -p relaytests --env-file .env up -d --build --wait`. Check that the database has no active incidents or extra enabled rules.
+2. Use Node 22, Chrome and JDK 21+. Run the following from the project root in PowerShell. On other operating systems use `export` for the environment variables, set `CHROME_PATH` to the Chrome executable and use `npm` instead of `npm.cmd`.
+
+```powershell
+$env:TEST_API='http://127.0.0.1:18106/api/v1'
+$env:TEST_UI='http://127.0.0.1:15183/'
+npm.cmd install --prefix tests --no-save --no-package-lock playwright-core@1.66.1
+node tests/workflow.mjs
+node tests/contracts.mjs
+node tests/browser.cjs
+node tests/dashboard.cjs
+node tests/offline-replay.mjs
+```
+
+3. The workflow creates enough events for browser pagination. The dashboard test writes extra fixtures, disables its test rules and closes the associated cases. The replay test runs the actual simulator for just over three minutes in an isolated temporary directory. It checks the buffered IDs, deliberately resends them, then counts each ID across stored history. Do not interrupt it when the device is silent.
+4. Run `docker compose -p relaytests --env-file .env down` after testing. This keeps the test volume. Choose a fresh project name and volume for a clean repetition.
+5. For unit tests, run `mvn -B -f backend/pom.xml package` with JDK 21. The independent Windows restart test requires a packaged JAR, `JAVA_HOME`, `OPS_PASSWORD` and `SPRING_DATASOURCE_URL` for a disposable `operations` database on `127.0.0.1:33842` with user `ops`. Keep port 8097 free. Run `node tests/restart.mjs` from the project root. It starts and stops the test application twice.
 
 ## Deployment decision
 Ready for a local engineering demonstration. The Docker Compose stack with MySQL 8.4 was built and tested on Ubuntu in WSL 2. See 10-Docker.md for separate ports, commands and test results. No public deployment is provisioned. Authentication and access controls remain required before external use.
@@ -74,3 +101,5 @@ Before exposure, replace fixed demo identity with authenticated staff and per-de
 Pilot one site. Back up MySQL and rehearse restoration, retain previous frontend and API builds, and compare receipt counts, decision counts and latency. Roll back application builds together if commitments regress. Never assume legacy tables include newer data. Reconcile recent events before a data rollback. Use explicit versioned migrations before multi-instance deployment.
 
 Remaining limitations include a local inbox, single-instance publication, capped evidence detail, no manual failed-job management UI, no sustained load benchmark and no tested database disaster recovery. Older readings can be retained without an alert. Agree on retrospective hazard handling with the client.
+
+For scale, measure queue age, ingestion latency and MySQL lock waits before splitting services. Add stateless API replicas behind a load balancer only after coordinating schema migrations and providing fan-out of committed changes to every SSE publisher. Partition worker ownership by device to preserve ordering. If the database queue becomes the bottleneck, relay committed work through a durable broker with idempotent consumers. Use retention and archival policies to bound history growth.
