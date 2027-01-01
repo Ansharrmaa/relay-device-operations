@@ -42,7 +42,8 @@ assert.equal(statuses.filter(s=>s===200).length,9,'Expected nine 200 duplicates:
 await call('/events',{...high,payload:{value:44,unit:'C'}},409)
 await add(sample(96))
 const o=await until(o=>o.incidents[0]?.matches===2 && o.open===1 && o.health.deliveries[0]?.attempts>=1)
-assert.equal((await call('/events/'+boundary.eventId)).sample.reason,'No match')
+const boundaryReason=(await call('/events/'+boundary.eventId)).sample.reason
+assert(boundaryReason.startsWith('No match') && boundaryReason.includes('80.000'),'Unexpected boundary reason: '+boundaryReason)
 const i=o.incidents[0]
 assert.equal((await call('/incidents/'+i.id+'/evidence')).length,2)
 await call('/demo/receiver?enabled=true',{})

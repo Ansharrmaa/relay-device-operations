@@ -29,6 +29,9 @@ services:
       OPS_KEY_D1: ${OPS_KEY_D1:-}
       OPS_KEY_D2: ${OPS_KEY_D2:-}
       OPS_KEY_D3: ${OPS_KEY_D3:-}
+      OPS_MAX_PENDING: ${OPS_MAX_PENDING:-5000}
+      OPS_WEBHOOK_URL: ${OPS_WEBHOOK_URL:-}
+      OPS_WEBHOOK_SECRET: ${OPS_WEBHOOK_SECRET:-}
     ports:
       - "127.0.0.1:${API_PORT:-8096}:8096"
     healthcheck:

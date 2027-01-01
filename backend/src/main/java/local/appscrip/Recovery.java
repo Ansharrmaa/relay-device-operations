@@ -1,6 +1,8 @@
 package local.appscrip;
 
 import java.security.Principal;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 import jakarta.validation.Valid;
@@ -9,6 +11,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -92,7 +95,6 @@ class Recovery {
                             @Valid @RequestBody Retry body, Principal actor) {
         boolean event=eventQueue(queue);
         Object job=key(event,id);
-        // Serialize retries on the job itself. No fleet lock is taken in this transaction.
         var rows=db.queryForList(event
             ?"SELECT status,attempts,reason AS error FROM samples WHERE id=? FOR UPDATE"
             :"SELECT status,attempts,error FROM notifications WHERE incident=? FOR UPDATE",job);
@@ -101,9 +103,8 @@ class Recovery {
         if(!"FAILED".equals(row.get("status")))throw conflict();
         Long last=db.queryForObject(
             "SELECT COALESCE(MAX(id),0) FROM retry_audit WHERE queue=? AND job_id=?",Long.class,queue,id);
-        // Reject an old button press even if the same job has since failed again.
         if(!body.expectedVersion().equals(last))throw conflict();
-        if(!event && !worker.receiver)
+        if(!event && !worker.isReceiverEnabled())
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Restore the receiver before retrying.");
 
         int changed=db.update(event
@@ -111,11 +112,22 @@ class Recovery {
             :"UPDATE notifications SET attempts=0,status='PENDING',error=NULL,due=0 WHERE incident=? AND status='FAILED' AND delivered IS NULL",
             job);
         if(changed!=1)throw conflict();
-        db.update("""
-            INSERT INTO retry_audit(queue,job_id,previous_attempts,previous_error,actor,note,requested)
-            VALUES(?,?,?,?,?,?,?)
-            """,queue,id,row.get("attempts"),row.get("error"),actor.getName(),body.reason().strip(),worker.now());
-        long version=worker.key();
+        var keys=new GeneratedKeyHolder();
+        db.update(con->{
+            PreparedStatement ps=con.prepareStatement("""
+                INSERT INTO retry_audit(queue,job_id,previous_attempts,previous_error,actor,note,requested)
+                VALUES(?,?,?,?,?,?,?)
+                """,Statement.RETURN_GENERATED_KEYS);
+            ps.setString(1,queue);
+            ps.setString(2,id);
+            ps.setObject(3,row.get("attempts"));
+            ps.setObject(4,row.get("error"));
+            ps.setString(5,actor.getName());
+            ps.setString(6,body.reason().strip());
+            ps.setLong(7,worker.now());
+            return ps;
+        },keys);
+        long version=keys.getKey().longValue();
         worker.change(event?"event.requeued":"notification.requeued",job);
         log.info("Manual retry queued queue={} job={} actor={} version={} previousAttempts={}",queue,id,actor.getName(),version,row.get("attempts"));
         return Map.of("id",job,"queue",queue,"status","PENDING","version",version);

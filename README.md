@@ -27,6 +27,7 @@ In PowerShell use `Copy-Item .env.example .env`. Edit `.env` before starting.
 
 - Set `OPS_PASSWORD` to a new private random value, such as 32 random hexadecimal characters. Keep this value with the database volume. Never submit the file.
 - For protected mode (login + RBAC + device keys + admin recovery), set `OPS_AUTH_ENABLED=true` and provide six distinct 32–64 character printable ASCII credentials for `OPS_ADMIN_PASSWORD`, `OPS_OPERATOR_PASSWORD`, `OPS_VIEWER_PASSWORD`, `OPS_KEY_D1`, `OPS_KEY_D2`, and `OPS_KEY_D3`. Startup fails fast if any credential is missing, weak, or reused.
+- Optional: set `OPS_MAX_PENDING` (default `5000`) to tune `429 + Retry-After` overload shedding, and `OPS_WEBHOOK_URL` / `OPS_WEBHOOK_SECRET` to deliver alerts via HTTP webhook (with `Idempotency-Key`) instead of the local MySQL `demo_inbox`.
 - For the local walkthrough below set `OPS_DEMO=true`. This enables the reading buttons and the demo inbox controls. The default `false` keeps those controls hidden. Re-run the startup command after changing the setting.
 - Leave `UI_PORT=5173` and `API_PORT=8096` unless they are occupied. Use the chosen ports in all URLs below.
 

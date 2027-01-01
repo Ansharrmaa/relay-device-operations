@@ -122,6 +122,9 @@ public class Simulator {
                 } else if (status == 401 || status == 403) {
                     System.err.println(device + " credential rejected. Check OPS_KEY_" + device + ". Buffer retained.");
                     break;
+                } else if (status == 429) {
+                    System.out.println(device + " backpressure (HTTP 429); retaining buffer and retrying shortly");
+                    break;
                 } else if (Set.of(400, 404, 409, 413, 422).contains(status)) {
                     quarantine(f, status);
                 } else if (status == 500 || status == 502 || status == 504) {

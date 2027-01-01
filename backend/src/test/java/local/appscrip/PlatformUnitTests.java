@@ -8,13 +8,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.time.Instant;
 import java.util.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.actuate.health.Status;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.PreparedStatementCreator;
+import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -29,7 +35,7 @@ class PlatformUnitTests {
 
     private Api newApi(JdbcTemplate db, TransactionTemplate tx) {
         Worker worker = mock(Worker.class);
-        return new Api(db, tx, worker, mock(Access.class));
+        return new Api(db, tx, worker, mock(Access.class), new SimpleMeterRegistry());
     }
 
     @Test
@@ -39,9 +45,7 @@ class PlatformUnitTests {
         req.setServletPath("/api/v1/events");
         req.setContent("x".repeat(16385).getBytes(StandardCharsets.UTF_8));
         MockHttpServletResponse res = new MockHttpServletResponse();
-        MockFilterChain chain = new MockFilterChain();
-
-        filter.doFilter(req, res, chain);
+        filter.doFilter(req, res, new MockFilterChain());
         assertEquals(413, res.getStatus());
         assertTrue(res.getContentAsString().contains("traceId"));
     }
@@ -53,9 +57,25 @@ class PlatformUnitTests {
         req.setServletPath("/api/v1/rules");
         req.setContent("x".repeat(65537).getBytes(StandardCharsets.UTF_8));
         MockHttpServletResponse res = new MockHttpServletResponse();
-
         filter.doFilter(req, res, new MockFilterChain());
         assertEquals(413, res.getStatus());
+    }
+
+    @Test
+    void correlationFilterPropagatesValidRequestIdAndReplacesInvalid() throws Exception {
+        CorrelationFilter filter = new CorrelationFilter();
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/v1/overview");
+        req.addHeader("X-Request-Id", "req_abc-123");
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        filter.doFilter(req, res, new MockFilterChain());
+        assertEquals("req_abc-123", res.getHeader("X-Request-Id"));
+
+        MockHttpServletRequest bad = new MockHttpServletRequest("GET", "/api/v1/overview");
+        bad.addHeader("X-Request-Id", "bad header with spaces!");
+        MockHttpServletResponse badRes = new MockHttpServletResponse();
+        filter.doFilter(bad, badRes, new MockFilterChain());
+        assertNotEquals("bad header with spaces!", badRes.getHeader("X-Request-Id"));
+        assertNotNull(badRes.getHeader("X-Request-Id"));
     }
 
     @Test
@@ -79,6 +99,12 @@ class PlatformUnitTests {
         });
         when(db.queryForList(startsWith("SELECT id FROM fleet"), any(Object[].class)))
             .thenReturn(List.of(Map.of("id", "D4")));
+        when(db.queryForList(startsWith("SELECT * FROM samples WHERE id=?"), any(Object[].class)))
+            .thenReturn(List.of());
+        when(db.queryForObject(startsWith("SELECT COUNT(*) FROM samples WHERE status='PENDING'"), eq(Long.class)))
+            .thenReturn(0L);
+        when(db.queryForList(contains("FROM rule_versions"), any(Object[].class)))
+            .thenReturn(List.of(Map.of("rule_id", 1L, "version", 1)));
         when(db.update(anyString(), any(Object[].class))).thenReturn(1);
 
         MockMvc mvc = MockMvcBuilders.standaloneSetup(newApi(db, tx))
@@ -115,19 +141,39 @@ class PlatformUnitTests {
     }
 
     @Test
-    void readinessProbeFailsWhenSchemaVersionMissing() throws Exception {
+    void schemaHealthIndicatorReportsDownWhenMissingAndUpWhenPresent() {
         JdbcTemplate db = mock(JdbcTemplate.class);
-        when(db.queryForObject(anyString(), eq(Long.class))).thenReturn(0L);
-        MockMvc mvc = MockMvcBuilders.standaloneSetup(new Probes(db))
-            .setControllerAdvice(new InputChecks()).build();
+        SchemaHealthIndicator indicator = new SchemaHealthIndicator(db);
 
-        mvc.perform(get("/actuator/health/readiness"))
-            .andExpect(status().isServiceUnavailable());
+        when(db.queryForObject(anyString(), eq(Long.class))).thenReturn(0L);
+        assertEquals(Status.DOWN, indicator.health().getStatus());
 
         when(db.queryForObject(anyString(), eq(Long.class))).thenReturn(1L);
-        mvc.perform(get("/actuator/health/readiness"))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.status").value("UP"));
+        assertEquals(Status.UP, indicator.health().getStatus());
+
+        when(db.queryForObject(anyString(), eq(Long.class))).thenThrow(new RuntimeException("db offline"));
+        assertEquals(Status.DOWN, indicator.health().getStatus());
+    }
+
+    @Test
+    void notifierRejectsNonHttpScheme() {
+        assertThrows(IllegalStateException.class, () -> new Notifier(mapper, "ftp://example.com/hook", ""));
+        assertDoesNotThrow(() -> new Notifier(mapper, "http://127.0.0.1:9999/hook", "secret"));
+        assertFalse(new Notifier(mapper, "", "").webhookEnabled());
+    }
+
+    @Test
+    void loginThrottleBlocksAfterFiveFailuresAndClearsOnSuccess() {
+        Access.LoginThrottle throttle = new Access.LoginThrottle();
+        String key = "admin|127.0.0.1";
+        for (int i = 0; i < 4; i++) {
+            throttle.recordFailure(key);
+            assertFalse(throttle.isBlocked(key));
+        }
+        throttle.recordFailure(key);
+        assertTrue(throttle.isBlocked(key));
+        throttle.clear(key);
+        assertFalse(throttle.isBlocked(key));
     }
 
     @Test

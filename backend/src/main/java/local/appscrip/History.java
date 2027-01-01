@@ -27,10 +27,11 @@ class History {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Check device, state and limit (1–100).");
         String time=events?"received":"opened";
         String sql=events?"SELECT c.* FROM samples c WHERE 1=1":"""
-            SELECT c.*,r.name,n.status delivery,n.error,
-            (SELECT COUNT(*) FROM links WHERE incident=c.id) matches
+            SELECT c.*,r.name,n.status delivery,n.error,COALESCE(lc.matches,0) matches
             FROM cases_log c JOIN rule_versions r ON r.rule_id=c.rule_id AND r.version=c.opening_version
-            LEFT JOIN notifications n ON n.incident=c.id WHERE 1=1
+            LEFT JOIN notifications n ON n.incident=c.id
+            LEFT JOIN (SELECT incident,COUNT(*) AS matches FROM links GROUP BY incident) lc ON lc.incident=c.id
+            WHERE 1=1
             """;
         List<Object> values=new ArrayList<>();
         if(!deviceId.isEmpty()){sql+=" AND c.device=?";values.add(deviceId);}

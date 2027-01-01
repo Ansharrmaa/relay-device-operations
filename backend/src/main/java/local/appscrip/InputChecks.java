@@ -6,6 +6,9 @@ import jakarta.servlet.*;
 import jakarta.servlet.http.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
@@ -22,9 +25,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 class InputChecks {
     private static final Logger log = LoggerFactory.getLogger(InputChecks.class);
 
+    static String currentTraceId(){
+        String id=MDC.get("traceId");
+        return (id!=null && !id.isBlank())?id:UUID.randomUUID().toString();
+    }
+
     static Map<String,Object> problem(int status,String message,Map<String,String> fields){
         return Map.of("code",HttpStatus.valueOf(status).name(),"message",message,
-            "traceId",UUID.randomUUID().toString(),"fields",fields);
+            "traceId",currentTraceId(),"fields",fields);
     }
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<?> known(ResponseStatusException e){
@@ -59,6 +67,28 @@ class InputChecks {
         var body=problem(500,"Unexpected server error.",Map.of());
         log.error("Unhandled error traceId={}",body.get("traceId"),e);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
+    }
+}
+
+@Component
+@Order(Ordered.HIGHEST_PRECEDENCE)
+class CorrelationFilter extends OncePerRequestFilter {
+    static final String HEADER = "X-Request-Id";
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest req,HttpServletResponse res,FilterChain chain)
+        throws ServletException,IOException {
+        String incoming=req.getHeader(HEADER);
+        String traceId=(incoming!=null && incoming.matches("[a-zA-Z0-9_-]{1,64}"))
+            ?incoming
+            :UUID.randomUUID().toString();
+        MDC.put("traceId",traceId);
+        res.setHeader(HEADER,traceId);
+        try{
+            chain.doFilter(req,res);
+        }finally{
+            MDC.remove("traceId");
+        }
     }
 }
 
