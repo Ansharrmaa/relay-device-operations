@@ -1,0 +1,50 @@
+const {chromium}=require('playwright-core')
+const assert=require('node:assert/strict')
+const url=process.env.TEST_UI || 'http://127.0.0.1:4173/'
+assert(['http://127.0.0.1:4173/','http://127.0.0.1:5183/'].includes(url),'Use the isolated preview or Docker demo')
+const button=(p,name)=>p.getByRole('button',{name,exact:true})
+async function main(){
+ const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true})
+ try{
+  const a=await browser.newContext(), b=await browser.newContext()
+  const p=await a.newPage(), q=await b.newPage()
+  for(const page of [p,q]){
+   page.setDefaultTimeout(15000)
+   await page.goto(url)
+   await page.getByText(/● Connected/).waitFor()
+  }
+  await button(p,'Events').click()
+  await button(p,'Older →').click()
+  await p.getByText('Page 2').waitFor()
+  await button(p,'← Newer').click()
+  await p.getByText('Page 1').waitFor()
+  console.log('PASS event pagination')
+  await button(p,'Overview').click()
+  await button(p,'Send 95°C').click()
+  await button(q,'Inspect').first().click()
+  await button(q,'Acknowledge').waitFor()
+  await button(p,'Inspect').first().click()
+  await button(p,'Acknowledge').waitFor()
+  await a.setOffline(true)
+  await p.getByRole('status').waitFor()
+  assert(await button(p,'Acknowledge').isDisabled())
+  await button(q,'Acknowledge').click()
+  await button(q,'Confirm resolution').waitFor()
+  await a.setOffline(false)
+  await p.getByText(/● Connected/).waitFor()
+  await button(p,'Confirm resolution').waitFor()
+  assert.equal(await button(p,'Confirm resolution').count(),1)
+  await p.getByLabel('Note').fill('Reconnection verified')
+  await button(p,'Confirm resolution').click()
+  await q.getByText(/Reconnection verified/).waitFor()
+  console.log('PASS cross-window live updates, disconnected controls, recovery and resolution')
+  await p.setViewportSize({width:390,height:844})
+  for(const section of ['Devices','Events','Rules','Incidents','Health','Overview']){
+    await button(p,section).click()
+    await p.waitForTimeout(300)
+    assert.equal(await p.locator('body').evaluate(b=>b.scrollWidth),390,section)
+  }
+  console.log('PASS mobile widths')
+ }finally{await browser.close()}
+}
+main().catch(e=>{console.error(e);process.exitCode=1})

@@ -1,0 +1,37 @@
+body{background:#f2f5f8;color:#172e43;font-family:"Segoe UI",system-ui,sans-serif}
+main{max-width:1210px;padding:0 32px 70px}
+header{background:#102b40;box-shadow:0 0 0 100vmax #102b40;clip-path:inset(0 -100vmax);padding:19px 0;color:#8cf0d5;font-size:19px}
+header span{color:#c4e9e9;letter-spacing:0;font-size:13px}
+nav{margin:0;gap:20px;border-bottom:1px solid #d4dfe6}
+nav button{font-size:14px;padding:12px 4px;color:#4d6174;border:0;border-bottom:3px solid transparent;border-radius:0;font-weight:600}
+nav button[aria-current]{background:transparent;border-color:#007562;color:#006757}
+.title{margin:18px 0 10px;border:0}
+.title small{color:#507082;letter-spacing:1.6px;font-size:11px}
+.title h1{font-weight:650;line-height:1.14;letter-spacing:-1.45px;font-size:36px;margin:4px 0}
+.stats{gap:16px}
+.stats article{position:relative;overflow:hidden}
+.stats article:after{content:"";position:absolute;top:22px;right:19px;width:10px;height:10px;background:#16816e;border-radius:50%;box-shadow:0 0 0 5px #e3f5ef}
+.stats article:nth-child(2):after{background:#bb542c;box-shadow:0 0 0 5px #fcf0e7}
+.stats article:nth-child(3):after{background:#bb8010;box-shadow:0 0 0 5px #fbf1d6}
+.stats article:nth-child(4):after{background:#4269aa;box-shadow:0 0 0 5px #e9f0fd}
+.stats small{font-weight:600;color:#536779}
+.stats h2{margin:5px 0 0;font-size:31px}
+section,article{padding:18px 23px;border:1px solid #dde5eb;box-shadow:0 2px 4px #15354d05;border-radius:13px}
+section h3{margin:4px 0 16px;letter-spacing:-.3px}
+section .row{padding:10px 0;font-variant-numeric:tabular-nums}
+section .row>span{font-size:14px}
+section .row>b{min-width:110px}
+section .row>strong,.good{padding:4px 10px;background:#eaf6f2;border-radius:6px}
+section .row>.hot{background:#fff0e9}
+button,select,input{font-size:14px;font-weight:550;min-height:44px}
+input[type=checkbox]{min-height:0;vertical-align:middle}
+button:disabled{cursor:default}
+:focus-visible{outline:3px solid #3377be;outline-offset:3px}
+[role=status]{background:#fff4dc;color:#764902;padding:15px;border-radius:8px}
+@media(max-width:760px){
+ main{padding:0 14px 40px}nav{gap:14px}header{font-size:15px}header span{font-size:11px}
+ .title h1{font-size:26px}.stats{grid-template-columns:1fr 1fr;gap:10px}
+ .stats article{padding:12px}.stats article:after{display:none}.stats small{font-size:12px}
+ section{padding:14px}section .row>span{font-size:13px}section .row{gap:12px}
+ .title{margin-top:6px}.stats h2{font-size:25px}fieldset button{flex-grow:1}
+}

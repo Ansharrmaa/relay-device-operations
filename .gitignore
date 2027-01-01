@@ -1,0 +1,28 @@
+# Local runtime state, secrets, and generated buffers
+.local/
+.simulator/
+.env
+.env.*
+!.env.example
+*.buffer
+*.tmp
+*.bad
+
+# Build outputs and dependencies
+target/
+backend/target/
+frontend/node_modules/
+frontend/dist/
+*.class
+
+# Logs and test reports
+*.log
+playwright-report/
+test-results/
+
+# IDEs and OS files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

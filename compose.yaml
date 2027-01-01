@@ -1,0 +1,33 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: operations
+      MYSQL_USER: ops
+      MYSQL_PASSWORD: ${OPS_PASSWORD:?provide OPS_PASSWORD}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=TCP -h 127.0.0.1 -u ops operations -e 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  backend:
+    build: ./backend
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/operations?allowPublicKeyRetrieval=true&sslMode=PREFERRED
+      OPS_PASSWORD: ${OPS_PASSWORD:?provide OPS_PASSWORD}
+      OPS_DEMO: ${OPS_DEMO:-false}
+    ports:
+      - "127.0.0.1:${API_PORT:-8096}:8096"
+  frontend:
+    build: ./frontend
+    depends_on: [backend]
+    ports:
+      - "127.0.0.1:${UI_PORT:-5173}:80"
+volumes:
+  mysql_data:

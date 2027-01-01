@@ -1,0 +1,44 @@
+name: Bug report
+description: Report a reproducible defect or unexpected failure in Relay
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the actual behavior and any error message or HTTP status/traceId.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start local stack (native or Docker Compose)
+        2. Send request or click action...
+        3. Observe failure...
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Backend API / Worker
+        - Frontend Dashboard
+        - Device Simulator
+        - Database / Schema
+        - Docker / Setup Docs
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "e.g., Docker Compose on Ubuntu 24.04 / Windows PowerShell, JDK 21, Node 22"
