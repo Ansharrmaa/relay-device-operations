@@ -15,6 +15,8 @@ services:
         value: "8"
       - key: DB_POOL_MIN
         value: "2"
+      - key: DB_CONN_TIMEOUT_MS
+        value: "20000"
       - key: OPS_DEMO
         value: "false"
       - key: OPS_AUTH_ENABLED
