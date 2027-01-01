@@ -34,14 +34,14 @@ services:
       - key: OPS_PASSWORD
         sync: false
       - key: OPS_ADMIN_PASSWORD
-        sync: false
+        generateValue: true
       - key: OPS_OPERATOR_PASSWORD
-        sync: false
+        generateValue: true
       - key: OPS_VIEWER_PASSWORD
-        sync: false
+        generateValue: true
       - key: OPS_KEY_D1
-        sync: false
+        generateValue: true
       - key: OPS_KEY_D2
-        sync: false
+        generateValue: true
       - key: OPS_KEY_D3
-        sync: false
+        generateValue: true
