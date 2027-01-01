@@ -48,6 +48,8 @@ public class Api {
     private final Counter acceptedCounter;
     private final Counter duplicateCounter;
     private final Counter overloadCounter;
+    private final Counter rateLimitCounter;
+    private final DeviceRateLimiter rateLimiter=new DeviceRateLimiter();
     private final List<SseEmitter> clients=new CopyOnWriteArrayList<>();
     private final ScheduledExecutorService sseExecutor = Executors.newSingleThreadScheduledExecutor(r->{
         var t=new Thread(r,"sse-publisher");
@@ -60,6 +62,43 @@ public class Api {
 
     @Value("${ops.demo}") boolean demo;
     @Value("${ops.max-pending:5000}") long maxPending;
+    @Value("${ops.device-rate-per-sec:0}") double deviceRatePerSec;
+
+    static class DeviceRateLimiter {
+        private static final int MAX_TRACKED_DEVICES = 4_096;
+        private static final class Bucket {
+            double tokens;
+            long lastRefillNanos;
+            Bucket(double tokens,long nowNanos){this.tokens=tokens;this.lastRefillNanos=nowNanos;}
+        }
+        private final ConcurrentHashMap<String,Bucket> buckets=new ConcurrentHashMap<>();
+
+        boolean allow(String deviceId,double ratePerSec){
+            return allowAt(deviceId,ratePerSec,System.nanoTime());
+        }
+
+        boolean allowAt(String deviceId,double ratePerSec,long nowNanos){
+            if(ratePerSec<=0)return true;
+            double capacity=Math.max(2.0,ratePerSec*2.0);
+            if(!buckets.containsKey(deviceId) && buckets.size()>=MAX_TRACKED_DEVICES){
+                long staleBefore=nowNanos-TimeUnit.MINUTES.toNanos(10);
+                buckets.entrySet().removeIf(e->e.getValue().lastRefillNanos<staleBefore);
+                if(buckets.size()>=MAX_TRACKED_DEVICES){
+                    var first=buckets.keys();
+                    if(first.hasMoreElements())buckets.remove(first.nextElement());
+                }
+            }
+            Bucket b=buckets.computeIfAbsent(deviceId,k->new Bucket(capacity,nowNanos));
+            synchronized(b){
+                double elapsedSec=Math.max(0.0,(nowNanos-b.lastRefillNanos)/1_000_000_000.0);
+                b.tokens=Math.min(capacity,b.tokens+elapsedSec*ratePerSec);
+                b.lastRefillNanos=nowNanos;
+                if(b.tokens<1.0)return false;
+                b.tokens-=1.0;
+                return true;
+            }
+        }
+    }
 
     Api(JdbcTemplate db,TransactionTemplate tx,Worker worker,Access access,MeterRegistry meters){
         this.access=access;
@@ -69,6 +108,7 @@ public class Api {
         this.acceptedCounter=meters.counter("relay.events.accepted");
         this.duplicateCounter=meters.counter("relay.events.duplicate");
         this.overloadCounter=meters.counter("relay.events.rejected.overload");
+        this.rateLimitCounter=meters.counter("relay.events.rejected.ratelimit");
         Gauge.builder("relay.queue.pending",this,a->a.safeCount("SELECT COUNT(*) FROM samples WHERE status='PENDING'")).register(meters);
         Gauge.builder("relay.worker.last_run_age_ms",this,a->{long r=a.worker.getLastRun();return r==0?-1:Math.max(0,a.now()-r);}).register(meters);
         this.sseExecutor.scheduleWithFixedDelay(this::publishSafe,1000,1000,TimeUnit.MILLISECONDS);
@@ -175,10 +215,18 @@ public class Api {
         long t=now(), cap=s.timestamp.toEpochMilli();
         check(cap>0 && cap<=t+60000,"Invalid capture time");
 
-        // Check existing ID before overload shedding so idempotent retries still succeed with 200.
+        // Check existing ID before rate/overload shedding so idempotent retries still succeed with 200.
         var existing=db.queryForList("SELECT * FROM samples WHERE id=? FOR UPDATE",s.eventId);
         if(!existing.isEmpty()){
             return duplicateResponse(s,cap,value,existing.getFirst());
+        }
+
+        if(!rateLimiter.allow(s.deviceId,deviceRatePerSec)){
+            rateLimitCounter.increment();
+            log.warn("Per-device rate limit triggered device={} ratePerSec={} event={}",s.deviceId,deviceRatePerSec,s.eventId);
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After","1")
+                .body(InputChecks.problem(429,"Device rate limit exceeded. Retry shortly.",Map.of()));
         }
 
         if(maxPending>0){
@@ -409,6 +457,7 @@ public class Api {
         res.put("workerEnabled",worker.enabled);
         res.put("lastRunAgeMs",lastRun==0?null:Math.max(0L,now()-lastRun));
         res.put("maxPending",maxPending);
+        res.put("deviceRatePerSec",deviceRatePerSec);
         res.put("notificationsPending",db.queryForObject("SELECT COUNT(*) FROM notifications WHERE status='PENDING'",Long.class));
         res.put("notificationsFailed",db.queryForObject("SELECT COUNT(*) FROM notifications WHERE status='FAILED'",Long.class));
         res.put("deliveries",db.queryForList("SELECT * FROM notifications ORDER BY incident DESC LIMIT 10"));

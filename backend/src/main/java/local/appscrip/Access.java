@@ -119,6 +119,7 @@ class Access {
     static class LoginThrottle {
         private static final int MAX_FAILURES=5;
         private static final long WINDOW_MS=60_000L;
+        static final int MAX_TRACKED_KEYS=2_048;
         private final Map<String,Deque<Long>> failures=new ConcurrentHashMap<>();
 
         boolean isBlocked(String key){
@@ -127,18 +128,44 @@ class Access {
             if(q==null)return false;
             synchronized(q){
                 while(!q.isEmpty() && q.peekFirst()<cutoff)q.pollFirst();
+                if(q.isEmpty()){failures.remove(key,q);return false;}
                 return q.size()>=MAX_FAILURES;
             }
         }
 
         void recordFailure(String key){
             long now=System.currentTimeMillis(), cutoff=now-WINDOW_MS;
+            if(!failures.containsKey(key) && failures.size()>=MAX_TRACKED_KEYS){
+                pruneOrEvict(cutoff);
+            }
             var q=failures.computeIfAbsent(key,k->new ArrayDeque<>());
             synchronized(q){
                 while(!q.isEmpty() && q.peekFirst()<cutoff)q.pollFirst();
                 q.addLast(now);
             }
         }
+
+        private void pruneOrEvict(long cutoff){
+            String oldestKey=null;
+            long oldestTs=Long.MAX_VALUE;
+            for(var entry:failures.entrySet()){
+                var q=entry.getValue();
+                synchronized(q){
+                    while(!q.isEmpty() && q.peekFirst()<cutoff)q.pollFirst();
+                    if(q.isEmpty()){
+                        failures.remove(entry.getKey(),q);
+                    }else{
+                        long last=q.peekLast();
+                        if(last<oldestTs){oldestTs=last;oldestKey=entry.getKey();}
+                    }
+                }
+            }
+            if(failures.size()>=MAX_TRACKED_KEYS && oldestKey!=null){
+                failures.remove(oldestKey);
+            }
+        }
+
+        int trackedKeys(){return failures.size();}
 
         void clear(String key){
             failures.remove(key);

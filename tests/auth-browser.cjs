@@ -47,10 +47,14 @@ async function main(){
     assert(await btn(page,'+ New rule').isDisabled())
     await btn(page,'Health').click()
     await page.getByText(/Only administrators can inspect failed-job details/).waitFor()
-    assert.equal(await page.getByRole('heading',{name:'Admin recovery'}).count(),0)
+    assert.equal(await btn(page,'Admin').count(),0)
+    await btn(page,'Profile').click()
+    await page.getByLabel('Account profile').waitFor()
+    await page.getByText(/Protected \(BCrypt \+ CSRF \+ Session\)/).waitFor()
+    await btn(page,'Close profile').click()
     await btn(page,'Sign out').click()
     await page.getByRole('heading',{name:'Sign in to Relay'}).waitFor()
-    console.log('PASS viewer read-only permissions and sign out')
+    console.log('PASS viewer read-only permissions, profile panel, and sign out')
 
     // 4. Send high reading with D1 device key, Operator acknowledges
     const eventRes=await fetch(api+'/events',{
@@ -71,15 +75,22 @@ async function main(){
     await page.getByText(/operator · ACKNOWLEDGED/).waitFor()
     await btn(page,'Health').click()
     await page.getByText(/Only administrators can inspect failed-job details/).waitFor()
+    assert.equal(await btn(page,'Admin').count(),0)
     await btn(page,'Sign out').click()
     console.log('PASS operator acknowledge attribution and RBAC boundaries')
 
-    // 5. Admin sees Admin recovery dashboard, retries seeded failed event if provided, checks mobile width
+    // 5. Admin sees Admin tab (device onboarding + key rotation + recovery), checks mobile width
     await signIn(page,'admin',process.env.OPS_ADMIN_PASSWORD)
     await page.getByText(/● Connected/).waitFor()
     await page.getByText(/ADMIN/).waitFor()
-    await btn(page,'Health').click()
+    await btn(page,'Admin').click()
     await page.getByRole('heading',{name:'Admin recovery'}).waitFor()
+    await page.getByRole('heading',{name:'Device onboarding & key rotation'}).waitFor()
+    const newDev='DBRW_'+Math.floor(Math.random()*9000+1000)
+    await page.getByLabel('Device ID').fill(newDev)
+    await page.getByLabel('Site name').fill('Bengaluru')
+    await btn(page,'Register device').click()
+    await page.getByText('One-time key for '+newDev+':').waitFor()
     if(process.env.RECOVERY_EVENT_ID){
       const id=process.env.RECOVERY_EVENT_ID
       await page.getByText(id).waitFor()
@@ -89,14 +100,14 @@ async function main(){
       await page.getByText('Browser recovery verified').waitFor()
       console.log('PASS admin browser retry of failed event and audit display')
     }
-    // Mobile 390px check across Overview and Health with Admin recovery panel
+    // Mobile 390px check across Overview, Health, Admin, Incidents, and Rules
     await page.setViewportSize({width:390,height:844})
-    for(const section of ['Overview','Health','Incidents','Rules']){
-      await btn(page,section).click()
+    for(const section of ['Overview','Health','Admin','Incidents','Rules']){
+      await page.getByRole('navigation').getByRole('button',{name:section,exact:true}).click()
       await page.waitForTimeout(300)
       assert.equal(await page.locator('body').evaluate(b=>b.scrollWidth),390,section+' 390px')
     }
-    console.log('PASS admin recovery dashboard and 390px mobile widths')
+    console.log('PASS admin tab, device onboarding, profile, and 390px mobile widths')
     await page.setViewportSize({width:1280,height:900})
 
     // Resolve the test incident cleanly

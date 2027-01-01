@@ -164,6 +164,103 @@ function RecoveryPanel({receiver,live,tick,onChanged}:{receiver:boolean,live:boo
  {audit.length>=25&&<button type="button" className="plain" onClick={loadOlderAudit}>Load older audit entries</button>}
  </>
 }
+const ROLE_PERMS:Record<string,{label:string,allowed:boolean}[]>={
+ VIEWER:[
+  {label:'Monitor overview, devices, events, incidents, rules & health',allowed:true},
+  {label:'Acknowledge and resolve incidents',allowed:false},
+  {label:'Create and edit alerting rules',allowed:false},
+  {label:'Recover failed jobs & view retry audit',allowed:false},
+  {label:'Register devices & rotate device keys',allowed:false},
+  {label:'Access Actuator metrics & diagnostics',allowed:false}
+ ],
+ OPERATOR:[
+  {label:'Monitor overview, devices, events, incidents, rules & health',allowed:true},
+  {label:'Acknowledge and resolve incidents',allowed:true},
+  {label:'Create and edit alerting rules',allowed:false},
+  {label:'Recover failed jobs & view retry audit',allowed:false},
+  {label:'Register devices & rotate device keys',allowed:false},
+  {label:'Access Actuator metrics & diagnostics',allowed:false}
+ ],
+ ADMIN:[
+  {label:'Monitor overview, devices, events, incidents, rules & health',allowed:true},
+  {label:'Acknowledge and resolve incidents',allowed:true},
+  {label:'Create and edit alerting rules',allowed:true},
+  {label:'Recover failed jobs & view retry audit',allowed:true},
+  {label:'Register devices & rotate device keys',allowed:true},
+  {label:'Access Actuator metrics & diagnostics',allowed:true}
+ ],
+ DEMO:[
+  {label:'Monitor overview, devices, events, incidents, rules & health',allowed:true},
+  {label:'Acknowledge and resolve incidents (actor: Asha)',allowed:true},
+  {label:'Create and edit alerting rules',allowed:true},
+  {label:'Recover failed jobs & view retry audit (requires protected mode)',allowed:false},
+  {label:'Register devices & rotate device keys (requires protected mode)',allowed:false},
+  {label:'Access Actuator metrics & diagnostics (requires protected mode)',allowed:false}
+ ]
+}
+function ProfilePanel({session,onClose,onLogout}:{session:Session,onClose:()=>void,onLogout:()=>void}){
+ const perms=ROLE_PERMS[session.role]||ROLE_PERMS.VIEWER
+ return <section className="profile-card" aria-label="Account profile">
+ <div className="row">
+  <div><small>ACCOUNT / PROFILE</small><h3>{session.enabled?(session.username||'Signed in'):'Demo operator'}<span className="role-pill">{session.role}</span></h3></div>
+  <button type="button" className="plain" onClick={onClose}>Close profile</button>
+ </div>
+ <p className="muted">Mode: <b>{session.enabled?'Protected (BCrypt + CSRF + Session)':'Demo (local walkthrough)'}</b>{session.enabled&&' · Idle session timeout: 30 min'}</p>
+ <ul className="perm-list">{perms.map(p=><li key={p.label} className={p.allowed?'perm-yes':'perm-no'}>{p.allowed?'✓':'✕'} {p.label}</li>)}</ul>
+ <p className="muted">Accounts are configured via environment variables in this local prototype. Database-backed users, password updates, and SSO are planned for production.</p>
+ {session.enabled&&<button type="button" className="plain" onClick={onLogout}>Sign out</button>}
+ </section>
+}
+function DeviceAdminPanel({devices,live,onChanged}:{devices:Row[],live:boolean,onChanged:()=>void}){
+ const [newId,setNewId]=useState(''),[newSite,setNewSite]=useState('')
+ const [devError,setDevError]=useState(''),[devNotice,setDevNotice]=useState('')
+ const [issuedKey,setIssuedKey]=useState<{deviceId:string,key:string}|null>(null)
+ const [busyKey,setBusyKey]=useState('')
+ async function register(e:React.FormEvent){
+  e.preventDefault()
+  setBusyKey('register');setDevError('');setDevNotice('');setIssuedKey(null)
+  try{
+   const res=await request('/devices',{id:newId.trim(),site:newSite.trim()})
+   setIssuedKey({deviceId:res.deviceId,key:res.deviceKey})
+   setDevNotice(`Registered device ${res.deviceId} (${res.site}).`)
+   setNewId('');setNewSite('');onChanged()
+  }catch(err){setDevError((err as Error).message)}
+  finally{setBusyKey('')}
+ }
+ async function rotate(deviceId:string){
+  setBusyKey('rotate:'+deviceId);setDevError('');setDevNotice('');setIssuedKey(null)
+  try{
+   const res=await request(`/devices/${encodeURIComponent(deviceId)}/rotate-key`,{})
+   setIssuedKey({deviceId:res.deviceId,key:res.deviceKey})
+   setDevNotice(`Rotated device key for ${res.deviceId}. Old key is now rejected.`)
+  }catch(err){setDevError((err as Error).message)}
+  finally{setBusyKey('')}
+ }
+ return <section>
+  <h3>Device onboarding & key rotation</h3>
+  {devError&&<p role="alert">{devError}</p>}
+  {devNotice&&<p role="status">{devNotice}</p>}
+  {issuedKey&&<div className="key-banner" role="status">
+   <b>One-time key for {issuedKey.deviceId}:</b> <code>{issuedKey.key}</code>
+   <p className="muted">Shown once — store it securely in the device environment (<code>X-Device-Key</code>). Only a SHA-256 hash is saved in MySQL.</p>
+   <button type="button" className="plain" onClick={()=>navigator.clipboard?.writeText(issuedKey.key).catch(()=>{})}>Copy key</button>
+  </div>}
+  <form onSubmit={register} className="stack">
+   <div className="fields">
+    <label>Device ID<input placeholder="e.g. D4" pattern="[a-zA-Z0-9_-]{1,40}" maxLength={40} value={newId} onChange={e=>setNewId(e.target.value)} required/></label>
+    <label>Site name<input placeholder="e.g. Bengaluru" maxLength={100} value={newSite} onChange={e=>setNewSite(e.target.value)} required/></label>
+   </div>
+   <button disabled={!live||busyKey==='register'}>Register device</button>
+  </form>
+  <div className="device-key-list">
+   {devices.map(d=><div className="row" key={d.id}>
+    <b>{d.site} · {d.id}</b>
+    <span className="muted">SHA-256 key stored in DB</span>
+    <button type="button" className="plain" disabled={!live||busyKey==='rotate:'+d.id} onClick={()=>rotate(d.id)}>Rotate key</button>
+   </div>)}
+  </div>
+ </section>
+}
 function SessionGate(){
  const [session,setSession]=useState<Session>()
  const [message,setMessage]=useState(''),[busy,setBusy]=useState(false)
@@ -198,7 +295,9 @@ function SessionGate(){
      const r=await fetch(api+'/auth/login',{method:'POST',headers:{'X-CSRF-TOKEN':csrf},
        body:new URLSearchParams({username:String(fields.get('username')),password:String(fields.get('password'))})})
      if(!r.ok){
-       setMessage(r.status===401?'Invalid username or password.':'Sign in failed. Please retry.')
+       setMessage(r.status===401?'Invalid username or password.'
+         :r.status===429?'Too many failed attempts. Wait 30 seconds and try again.'
+         :'Sign in failed. Please retry.')
        await refresh(true)
      }else{
        await refresh()
@@ -213,9 +312,12 @@ function SessionGate(){
 }
 function App({session,logout,message}:{session:Session,logout:()=>void,message:string}){
  const admin=session.role==='ADMIN'||session.role==='DEMO'
+ const isStrictAdmin=session.role==='ADMIN'
  const canAct=admin||session.role==='OPERATOR'
+ const navLabels=isStrictAdmin?[...labels,'Admin']:labels
  const [data,update]=useState<Snapshot>()
  const [page,go]=useState('Overview'),[device,select]=useState(''),[issue,inspect]=useState<number>()
+ const [profileOpen,setProfileOpen]=useState(false)
  const [note,write]=useState(''),[draft,edit]=useState<Row>(),[info,show]=useState<Row>()
  const [error,warn]=useState(''),[busy,lock]=useState(false),[live,online]=useState(false),[sseUp,setSseUp]=useState(false)
  const [trace,traceId]=useState(''),[state,filter]=useState('')
@@ -301,9 +403,10 @@ function App({session,logout,message}:{session:Session,logout:()=>void,message:s
  const offlineCount=data?data.devices.filter(d=>status(d)==='Offline').length:0
  const neverSeenCount=data?data.devices.filter(d=>status(d)==='Never seen').length:0
  return <main><header><b>◈ &nbsp; RELAY</b><span>{!live?'Reconnecting · read only':sseUp?'● Connected':'● Connected · polling'} · {time(data?.now||0)} ({tz})</span></header>
- {session.enabled&&<div className="row session-bar"><span>Signed in as <b>{session.username}</b><span className="role-pill">{session.role}</span></span><button className="plain" onClick={logout}>Sign out</button></div>}
+ <div className="row session-bar"><span>{session.enabled?<>Signed in as <b>{session.username}</b></>:<span>Local walkthrough</span>}<span className="role-pill">{session.role}</span></span><div className="session-actions"><button type="button" className="plain" onClick={()=>setProfileOpen(p=>!p)}>{profileOpen?'Hide profile':'Profile'}</button>{session.enabled&&<button type="button" className="plain" onClick={logout}>Sign out</button>}</div></div>
+ {profileOpen&&<ProfilePanel session={session} onClose={()=>setProfileOpen(false)} onLogout={logout}/>}
  {message&&<p role="alert">{message}</p>}
- <nav>{labels.map(p=><button key={p} aria-current={p===page?'page':undefined} onClick={()=>navigate(p)}>{p}</button>)}</nav>
+ <nav>{navLabels.map(p=><button key={p} aria-current={p===page?'page':undefined} onClick={()=>navigate(p)}>{p}</button>)}</nav>
  <div className="row title"><div><small>OPERATIONS / {page.toUpperCase()}</small><h1>{overview?'Device operations':page}</h1></div>
  {['Overview','Devices','Events','Incidents'].includes(page)&&<select aria-label="Filter devices" value={device} onChange={e=>{select(e.target.value);reset()}}><option value="">All sites</option>{data?.devices.map(d=><option key={d.id} value={d.id}>{d.site} · {d.id}</option>)}</select>}</div>
  {!live&&<p role="status">{data?'Connection interrupted. Last saved view shown.':'Connecting to the operations API…'} {!data&&<button type="button" className="plain" onClick={load}>Retry</button>}</p>}
@@ -358,11 +461,15 @@ function App({session,logout,message}:{session:Session,logout:()=>void,message:s
  </div>
  <p>Worker last ran {time(data.health.worker)} · {data.health.waiting} pending · {data.health.failed} failed</p>
  {admin&&data.health.demo&&<button disabled={!live||busy} onClick={()=>command('/demo/receiver?enabled='+!data.health.receiver,{})}>{data.health.receiver?'Pause demo inbox':'Restore demo inbox'}</button>}
- {session.role==='ADMIN'
-   ?<RecoveryPanel receiver={!!data.health.receiver} live={live} tick={historyTick} onChanged={()=>{bumpHistory(t=>t+1);load()}}/>
-   :<p className="muted">{session.enabled?'Only administrators can inspect failed-job details or trigger manual retries.':'Failed-job recovery requires protected mode (OPS_AUTH_ENABLED=true) signed in as admin.'}</p>}
+ {isStrictAdmin
+   ?<p className="muted">Failed-job recovery and device key management are in the <button type="button" className="plain" onClick={()=>navigate('Admin')}>Admin</button> tab.</p>
+   :<p className="muted">{session.enabled?'Only administrators can inspect failed-job details or trigger manual retries.':'Failed-job recovery and device key management require protected mode (OPS_AUTH_ENABLED=true) signed in as admin.'}</p>}
  <h3>Recent notifications</h3>{data.health.deliveries.map((n:Row)=><div className="row" key={n.incident}><b>Incident #{n.incident} · {n.recipient}</b><span>{n.status} · {n.attempts} attempts</span>{n.error}</div>)}
  {data.health.demo&&<><h3>Demo inbox</h3>{(!data.health.inbox||!data.health.inbox.length)?<p>No delivered inbox messages yet.</p>:data.health.inbox.map((m:Row)=><div className="row" key={m.incident}><b>Incident #{m.incident} · {m.recipient}</b><span>Delivered {time(m.received)}</span></div>)}</>}</section>}
+ {page==='Admin'&&isStrictAdmin&&<>
+  <DeviceAdminPanel devices={data.devices} live={live} onChanged={()=>{bumpHistory(t=>t+1);load()}}/>
+  <section><RecoveryPanel receiver={!!data.health.receiver} live={live} tick={historyTick} onChanged={()=>{bumpHistory(t=>t+1);load()}}/></section>
+ </>}
  </>}
  </main>
 }

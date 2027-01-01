@@ -10,13 +10,14 @@ Start with the [README](../README.md) for the platform and required Java device 
 
 ```mermaid
 flowchart LR
-    Sim["Java Simulator<br/>.simulator/ local buffer<br/>optional X-Device-Key"] -->|POST /api/v1/events & heartbeat| Sec["Spring Security (Access.java)<br/>BCrypt · Sessions · CSRF · RBAC<br/>constant-time device keys"]
-    Op["Operator Browser<br/>React + TypeScript<br/>Login · Role UI · Recovery"] <-->|HTTP /api/v1 & SSE /stream| Proxy["Vite Dev or nginx Proxy"]
+    Sim["Java Simulator<br/>.simulator/ local buffer<br/>optional X-Device-Key"] -->|POST /api/v1/events & heartbeat| Sec["Spring Security (Access.java)<br/>BCrypt · Sessions · CSRF · RBAC<br/>LoginThrottle · SHA-256 device_keys"]
+    Op["Operator Browser<br/>React + TypeScript<br/>Login · Profile · Admin Tab"] <-->|HTTP /api/v1 & SSE /stream| Proxy["Vite Dev or nginx Proxy"]
     Proxy <--> Sec
-    Sec --> Api["Spring Boot API (Java 21)<br/>16 KB limit · InputChecks · Recovery"]
-    Api -->|short tx: fleet -> samples| DB[("MySQL 8.4 InnoDB<br/>fleet · samples · rules · cases_log<br/>active_incidents · notifications<br/>retry_audit · change_log")]
-    Worker["Parallel Device Worker (3 threads)<br/>eval · inactivity scan · per-item notify"] <--> DB
-    Worker -->|local delivery| Inbox[("demo_inbox")]
+    Sec --> Api["Spring Boot API (Java 21)<br/>CorrelationFilter · 16 KB limit<br/>Rate Limit & Backpressure 429"]
+    Api -->|short tx: fleet -> samples| DB[("MySQL 8.4 InnoDB<br/>fleet · device_keys · runtime_state<br/>samples · rules · cases_log<br/>active_incidents · notifications<br/>retry_audit · change_log")]
+    Worker["Parallel Device Worker (3 threads)<br/>fair ROW_NUMBER batch · inactivity scan<br/>2-phase notify outside DB locks"] <--> DB
+    Worker -->|default| Inbox[("demo_inbox")]
+    Worker -.->|optional OPS_WEBHOOK_URL<br/>Idempotency-Key + circuit breaker| Hook["External Webhook"]
     Api -->|dedicated sse-publisher thread| Proxy
 ```
 
@@ -50,7 +51,7 @@ All business routes use /api/v1. Read the design documents as intended scope. Th
 | Work | GET /incidents/{id}, /incidents/{id}/evidence | Actions and the latest 100 evidence records. |
 | Transition | POST /incidents/{id}/acknowledge or /resolve | expectedRevision and optional note. 409 means reload before acting. |
 | Updates | GET /stream | SSE batches of committed changes and heartbeat messages. |
-| Support | GET /operations | Worker status, `lastRunAgeMs`, `waiting`, `failed`, `oldestPendingMs`, `maxPending`, pending/failed notification counts, recent deliveries, and demo inbox (when `demo=true`). Persisted via `runtime_state` for cross-process accuracy. |
+| Support | GET /operations | Worker status, `lastRunAgeMs`, `waiting`, `failed`, `oldestPendingMs`, `maxPending`, `deviceRatePerSec`, pending/failed notification counts, recent deliveries, and demo inbox (when `demo=true`). Persisted via `runtime_state` for cross-process accuracy. |
 | Actuator & Metrics | GET /actuator/health/liveness, /actuator/health/readiness, /actuator/metrics/** | Real Spring Boot Actuator probes (`readiness` includes `db` + custom `schema` indicator; returns `503 DOWN` during DB outage while `liveness` stays `200 UP`). Micrometer gauges/counters (`relay.events.*`, `relay.queue.pending`, `relay.worker.last_run_age_ms`) restricted to `ADMIN` in protected mode. |
 | Device Admin (ADMIN) | POST /devices, POST /devices/{id}/rotate-key | Dynamically registers new devices (`D4+`) and rotates SHA-256 hashed keys in `device_keys` with zero restart (raw key returned once). |
 | Auth (protected mode) | GET /auth/session, POST /auth/login, POST /auth/logout | Session state + CSRF token, BCrypt form login (`204`/`401`, throttled to `429 + Retry-After: 30` after 5 failures/60s), session-invalidating logout (`204`). |
@@ -68,12 +69,13 @@ The release checks used local Docker Compose on Ubuntu under WSL 2, MySQL 8.4, C
 
 | Check | Result |
 | --- | --- |
-| Java, React and simulator | **15/15** Java unit tests passed (`AccessTests` 5 + `PlatformUnitTests` 10, incl. `CorrelationFilter`, `SchemaHealthIndicator`, `Notifier`, and `LoginThrottle`). Strict TypeScript, Vite production build, and `javac --release 21 simulator/Simulator.java` passed. |
+| Java, React and simulator | **18/18** Java unit tests passed (`AccessTests` 5 + `PlatformUnitTests` 13, incl. `DeviceRateLimiter`, bounded `LoginThrottle`, `Notifier` circuit breaker, `CorrelationFilter`, and `SchemaHealthIndicator`). Strict TypeScript, Vite production build, and `javac --release 21 simulator/Simulator.java` passed. |
+| Per-device rate limit (live MySQL) | With `--ops.device-rate-per-sec=1` (burst=2): `D1` got `202, 202, 429 (Retry-After: 1)`, duplicate retry stayed `200`, `D2` stayed `202`, and `D1` recovered `202` after 1.15s refill. |
 | New backend engineering suites (`tests/backend-features.mjs`) | Passed all live checks against native MySQL 8.4: **backpressure `429 + Retry-After: 2`** with pre-backpressure dedup, **external webhook retry** (`500 → 200`) with stable `Idempotency-Key`, **dynamic `D4` onboarding + SHA-256 key rotation**, **`X-Request-Id` / `samples.trace_id` propagation**, **enriched decision reasons** (`No match (74.000 not > 80.000)`), **future-timestamp poisoning immunity** (`+55s` event did not suppress real `96°C`), **real Actuator Micrometer metric** (`relay.events.accepted`), **fair per-device batching** (35 `D1` events did not starve `D2` smoke), and **login brute-force throttling (`429 + Retry-After: 30`)**. |
 | Live DB-outage `503` & recovery | Stopped the real `mysqld.exe` serving port `33846`: `/actuator/health/readiness` returned **`503 DOWN`**, `/actuator/health/liveness` stayed **`200 UP`**, and readiness recovered automatically to **`200 UP`** after restarting MySQL. |
 | Load benchmark (`tests/load.mjs`, 8 clients, native MySQL) | **24 events:** `11.3 accept/s` (cold), drained `2.39s`, `0 failed`. **300 events:** **`97.7 accept/s`**, `p50=69.3ms`, `p95=156.3ms`, drained **`4.46s`**, **`0 failed`** *(down from 11.17s originally and 7.82s in Docker WSL)*. Earlier 600-event Docker run: `85.7 accept/s`, `13.12s`, `0 failed`. |
 | Protected mode & failed-job recovery (`tests/recovery.mjs`) | Passed unauthenticated `401` (HTTP + SSE), bad password `401`, login/logout, CSRF `403`, Viewer/Operator/Admin RBAC `403`, per-device `X-Device-Key` checks, seeded failed event recovery, 4 auto attempts → `FAILED`, blocked retry while paused (`409`), **5× competing retries → `[202,409,409,409,409]`**, 1 audit row, and 1 inbox delivery. |
-| Auth & Admin recovery browser E2E (`tests/auth-browser.cjs`) | Passed in headless Chrome: wrong password error, 390 px login screen, Viewer read-only + sign out, device-key event + Operator acknowledge attribution + RBAC + sign out, **Admin recovery dashboard retrying a real failed event + audit history**, 390 px mobile width across Overview/Health/Incidents/Rules, resolution attribution, and sign out. |
+| Auth & Admin recovery browser E2E (`tests/auth-browser.cjs`) | Passed in headless Chrome: wrong password error, 390 px login screen, Viewer read-only + **Profile panel** + no `Admin` tab + sign out, device-key event + Operator acknowledge attribution + RBAC + no `Admin` tab + sign out, **`Admin` tab** (**dynamic device onboarding + one-time key display** + Admin recovery dashboard), 390 px mobile width across Overview/Health/Admin/Incidents/Rules, resolution attribution, and sign out. |
 | Workflow | Ten concurrent submissions of one ID produced one acceptance and nine duplicates. Conflicting IDs, underscore IDs, unknown device `404`, rule boundaries (`No match (80.000 not > 80.000)`), delayed data, 100-event burst, smoke false/true, battery `LT` fleet rule, missing `expectedVersion -> 422`, stale edits, inactivity dedup and re-alert after fresh contact, notification retry, and resolution passed. |
 | API contracts | Traversed **432 distinct events** (latest native run; **1,032** in earlier extended run) and 6 incidents across pages with zero duplicates. Invalid filters/cursors, size (`413`), and version checks passed. |
 | Browser | Event pagination, two-window changes, read-only actions offline, recovery, resolution and six screens at 390 px passed. |

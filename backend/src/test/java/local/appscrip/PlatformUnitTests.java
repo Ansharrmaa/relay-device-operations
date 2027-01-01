@@ -181,4 +181,64 @@ class PlatformUnitTests {
         assertEquals(0, new BigDecimal("95.0000").stripTrailingZeros().scale());
         assertEquals(3, new BigDecimal("95.1250").stripTrailingZeros().scale());
     }
+
+    @Test
+    void deviceRateLimiterEnforcesBurstAndRefills() {
+        Api.DeviceRateLimiter limiter = new Api.DeviceRateLimiter();
+        long t0 = 1_000_000_000L;
+        assertTrue(limiter.allowAt("D1", 0, t0));
+        assertTrue(limiter.allowAt("D1", 1, t0));
+        assertTrue(limiter.allowAt("D1", 1, t0));
+        assertFalse(limiter.allowAt("D1", 1, t0));
+        assertTrue(limiter.allowAt("D2", 1, t0));
+        assertTrue(limiter.allowAt("D1", 1, t0 + 1_100_000_000L));
+    }
+
+    @Test
+    void loginThrottleCapsTrackedKeys() {
+        Access.LoginThrottle throttle = new Access.LoginThrottle();
+        for (int i = 0; i < Access.LoginThrottle.MAX_TRACKED_KEYS + 50; i++) {
+            throttle.recordFailure("user" + i + "|127.0.0.1");
+        }
+        assertTrue(throttle.trackedKeys() <= Access.LoginThrottle.MAX_TRACKED_KEYS);
+    }
+
+    @Test
+    void notifierCircuitBreakerOpensAndRecoversAfterCooldown() throws Exception {
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var status = new java.util.concurrent.atomic.AtomicInteger(500);
+        var hits = new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/hook", ex -> {
+            hits.incrementAndGet();
+            ex.sendResponseHeaders(status.get(), -1);
+            ex.close();
+        });
+        server.start();
+        try {
+            var now = new java.util.concurrent.atomic.AtomicLong(1_000L);
+            String hookUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/hook";
+            Notifier n = new Notifier(mapper, hookUrl, "sec", 2, 10_000L, now::get);
+
+            assertFalse(n.sendWebhook(1L, "Asha", now.get()).delivered());
+            assertFalse(n.isCircuitOpen());
+            assertFalse(n.sendWebhook(2L, "Asha", now.get()).delivered());
+            assertTrue(n.isCircuitOpen());
+            assertEquals(2, hits.get());
+
+            // Fails fast without calling webhook while circuit is open.
+            var fastFail = n.sendWebhook(3L, "Asha", now.get());
+            assertFalse(fastFail.delivered());
+            assertTrue(fastFail.error().contains("circuit open"));
+            assertEquals(2, hits.get());
+
+            // After cooldown, half-open probe succeeds and closes circuit.
+            now.addAndGet(11_000L);
+            status.set(200);
+            assertTrue(n.sendWebhook(4L, "Asha", now.get()).delivered());
+            assertFalse(n.isCircuitOpen());
+            assertEquals(3, hits.get());
+        } finally {
+            server.stop(0);
+        }
+    }
 }

@@ -28,8 +28,17 @@ input[type=checkbox]{min-height:0;vertical-align:middle}
 button:disabled{cursor:default}
 :focus-visible{outline:3px solid #3377be;outline-offset:3px}
 [role=status]{background:#fff4dc;color:#764902;padding:15px;border-radius:8px}
-.session-bar{border:0;padding:8px 0;font-size:13px}
+.session-bar{border:0;padding:8px 0;font-size:13px;align-items:center}
+.session-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .role-pill{display:inline-block;padding:3px 9px;border-radius:999px;background:#d7ede8;color:#004841;font-weight:700;font-size:11px;letter-spacing:.6px;margin-left:6px}
+.profile-card{margin:4px 0 14px;background:#fbfdfe}
+.profile-card h3{margin:4px 0 0;display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+.perm-list{list-style:none;padding:0;margin:10px 0;display:grid;gap:6px;font-size:13px}
+.perm-yes{color:#0f5c4d;font-weight:600}
+.perm-no{color:#6f7f8c}
+.key-banner{background:#eaf6f2;border:1px solid #9fd3c4;border-radius:8px;padding:12px 14px;margin:12px 0;overflow-wrap:anywhere}
+.key-banner code{display:inline-block;background:#fff;padding:2px 6px;border-radius:4px;font-size:13px;word-break:break-all}
+.device-key-list{margin-top:14px}
 .retry-box{display:flex;gap:8px;flex-wrap:wrap;align-items:center;width:100%}
 .retry-box input{flex:1 1 200px;min-width:0}
 .muted{color:#526b79;font-size:13px}
