@@ -107,7 +107,7 @@ The dashboard's offline badge uses a fixed 30-second threshold. Rule durations a
 ## 4. Verify or deploy
 
 - [Reproduce the API, browser, restart and three-minute replay tests](docs/08-Submission.md#reproduce-tests-safely). These tests write fixtures. Use a disposable database.
-- [Deploy the frontend](frontend/README.md) and [deploy the backend](backend/README.md) separately. Route `/api/` to the backend and disable HTTP buffering for the event stream.
+- [Deploy for free (TiDB Cloud Starter + Render + Vercel)](docs/11-Free-Deploy.md) or [deploy the frontend](frontend/README.md) and [deploy the backend](backend/README.md) separately. Route `/api/` to the backend and disable HTTP buffering for the event stream.
 - [Deployment, monitoring and scaling](docs/08-Submission.md#deployment-decision) and [demo rehearsal](docs/09-Interview.md).
 
 ## Upgrade and recovery

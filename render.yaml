@@ -1,0 +1,47 @@
+services:
+  - type: web
+    name: relay-backend
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /actuator/health/readiness
+    envVars:
+      - key: SERVER_ADDRESS
+        value: "0.0.0.0"
+      - key: JAVA_TOOL_OPTIONS
+        value: "-XX:MaxRAMPercentage=60.0 -XX:+UseSerialGC -Djava.security.egd=file:/dev/./urandom"
+      - key: DB_POOL_MAX
+        value: "8"
+      - key: DB_POOL_MIN
+        value: "2"
+      - key: OPS_DEMO
+        value: "false"
+      - key: OPS_AUTH_ENABLED
+        value: "true"
+      - key: OPS_TRUST_PROXY
+        value: "true"
+      - key: OPS_COOKIE_SECURE
+        value: "true"
+      - key: OPS_MAX_PENDING
+        value: "5000"
+      - key: OPS_DEVICE_RATE_PER_SEC
+        value: "0"
+      - key: SPRING_DATASOURCE_URL
+        sync: false
+      - key: SPRING_DATASOURCE_USERNAME
+        sync: false
+      - key: OPS_PASSWORD
+        sync: false
+      - key: OPS_ADMIN_PASSWORD
+        sync: false
+      - key: OPS_OPERATOR_PASSWORD
+        sync: false
+      - key: OPS_VIEWER_PASSWORD
+        sync: false
+      - key: OPS_KEY_D1
+        sync: false
+      - key: OPS_KEY_D2
+        sync: false
+      - key: OPS_KEY_D3
+        sync: false
