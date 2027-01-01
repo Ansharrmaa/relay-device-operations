@@ -6,6 +6,8 @@ import java.time.Instant;
 import java.util.concurrent.*;
 import java.io.IOException;
 import jakarta.annotation.PreDestroy;
+import jakarta.servlet.http.HttpServletRequest;
+import java.security.Principal;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import org.slf4j.Logger;
@@ -33,6 +35,7 @@ public class Api {
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final Worker worker;
+    private final Access access;
     private final List<SseEmitter> clients=new CopyOnWriteArrayList<>();
     private final ScheduledExecutorService sseExecutor = Executors.newSingleThreadScheduledExecutor(r->{
         var t=new Thread(r,"sse-publisher");
@@ -43,7 +46,8 @@ public class Api {
 
     @Value("${ops.demo}") boolean demo;
 
-    Api(JdbcTemplate db,TransactionTemplate tx,Worker worker){
+    Api(JdbcTemplate db,TransactionTemplate tx,Worker worker,Access access){
+        this.access=access;
         this.db=db;
         this.tx=tx;
         this.worker=worker;
@@ -87,7 +91,8 @@ public class Api {
         @NotNull String eventType,@NotNull Map<String,Object> payload,boolean replay){}
 
     @PostMapping("/events")
-    ResponseEntity<?> accept(@Valid @RequestBody Sample s){
+    ResponseEntity<?> accept(@Valid @RequestBody Sample s,HttpServletRequest request){
+        access.checkDevice(s.deviceId(),request,true);
         var data=s.payload();
         BigDecimal value;
         if(s.eventType.equals("smoke_detected")){
@@ -136,7 +141,8 @@ public class Api {
 
     @PostMapping("/devices/{id}/heartbeat")
     @Transactional
-    Object heartbeat(@PathVariable String id){
+    Object heartbeat(@PathVariable String id,HttpServletRequest request){
+        access.checkDevice(id,request,false);
         long t=now();
         if(db.update("UPDATE fleet SET contact=GREATEST(COALESCE(contact,0),?),revision=revision+1 WHERE id=?",t,id)==0)
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
@@ -192,7 +198,7 @@ public class Api {
     record Action(@NotNull Long expectedRevision,@Size(max=500) String note){}
     @PostMapping("/incidents/{id}/{command}")
     @Transactional
-    Object act(@PathVariable long id,@PathVariable String command,@Valid @RequestBody Action action){
+    Object act(@PathVariable long id,@PathVariable String command,@Valid @RequestBody Action action,Principal principal){
         var device=one("SELECT device FROM cases_log WHERE id=?",id).get("device");
         one("SELECT id FROM fleet WHERE id=? FOR UPDATE",device);
         boolean ack=command.equals("acknowledge");
@@ -203,7 +209,7 @@ public class Api {
             next,t,id,action.expectedRevision,ack?"OPEN":"ACKNOWLEDGED");
         if(n!=1)throw new ResponseStatusException(HttpStatus.CONFLICT,"Incident changed. Review and retry.");
         if(!ack)db.update("DELETE FROM active_incidents WHERE incident=?",id);
-        db.update("INSERT INTO actions VALUES(?,?,'Asha',?,?)",id,next,action.note,t);
+        db.update("INSERT INTO actions VALUES(?,?,?,?,?)",id,next,principal==null?"Asha":principal.getName(),action.note,t);
         worker.change("incident.updated",id);
         return one("SELECT * FROM cases_log WHERE id=? FOR UPDATE",id);
     }
@@ -275,6 +281,12 @@ public class Api {
         res.put("demo",demo);
         res.put("waiting",db.queryForObject("SELECT COUNT(*) FROM samples WHERE status='PENDING'",Long.class));
         res.put("failed",db.queryForObject("SELECT COUNT(*) FROM samples WHERE status='FAILED'",Long.class));
+        Long oldest=db.queryForObject("SELECT MIN(received) FROM samples WHERE status='PENDING'",Long.class);
+        res.put("oldestPendingMs",oldest==null?0L:Math.max(0L,now()-oldest));
+        res.put("workerEnabled",worker.enabled);
+        res.put("lastRunAgeMs",worker.lastRun==0?null:Math.max(0L,now()-worker.lastRun));
+        res.put("notificationsPending",db.queryForObject("SELECT COUNT(*) FROM notifications WHERE status='PENDING'",Long.class));
+        res.put("notificationsFailed",db.queryForObject("SELECT COUNT(*) FROM notifications WHERE status='FAILED'",Long.class));
         res.put("deliveries",db.queryForList("SELECT * FROM notifications ORDER BY incident DESC LIMIT 10"));
         if(demo) res.put("inbox",db.queryForList("SELECT * FROM demo_inbox ORDER BY incident DESC LIMIT 10"));
         return res;

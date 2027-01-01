@@ -25,6 +25,8 @@ public class Operations implements ApplicationRunner {
     @Transactional
     public void run(ApplicationArguments args){
         ensureIndex("samples","idx_samples_device_received_id","device,received,id");
+        ensureIndex("samples","idx_samples_queue","status,received,id");
+        ensureIndex("notifications","idx_notifications_queue","status,due,incident");
         ensureIndex("cases_log","idx_cases_state","state");
         ensureIndex("cases_log","idx_cases_opened_id","opened,id");
         if(!db.queryForList("SELECT 1 FROM install_history WHERE version=2").isEmpty()) return;

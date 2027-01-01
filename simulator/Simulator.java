@@ -30,6 +30,8 @@ public class Simulator {
     int post(String path, String body) {
         try {
             var builder = HttpRequest.newBuilder(URI.create(api + path)).timeout(Duration.ofSeconds(3));
+            String deviceKey = System.getenv("OPS_KEY_" + device);
+            if (deviceKey != null && !deviceKey.isBlank()) builder.header("X-Device-Key", deviceKey);
             if (body != null && !body.isEmpty()) {
                 builder.header("Content-Type", "application/json")
                        .POST(HttpRequest.BodyPublishers.ofString(body));
@@ -117,6 +119,9 @@ public class Simulator {
                 if (status == 200 || status == 202) {
                     Files.deleteIfExists(f);
                     serverErrorCounts.remove(name);
+                } else if (status == 401 || status == 403) {
+                    System.err.println(device + " credential rejected. Check OPS_KEY_" + device + ". Buffer retained.");
+                    break;
                 } else if (Set.of(400, 404, 409, 413, 422).contains(status)) {
                     quarantine(f, status);
                 } else if (status == 500 || status == 502 || status == 504) {

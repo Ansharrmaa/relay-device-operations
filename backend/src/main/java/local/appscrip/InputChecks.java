@@ -7,6 +7,7 @@ import jakarta.servlet.http.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.bind.annotation.*;
@@ -42,6 +43,10 @@ class InputChecks {
     @ExceptionHandler({HttpMessageNotReadableException.class,MethodArgumentTypeMismatchException.class})
     ResponseEntity<?> malformed(){
         return ResponseEntity.badRequest().body(problem(400,"Invalid request format.",Map.of()));
+    }
+    @ExceptionHandler(AccessDeniedException.class)
+    ResponseEntity<?> denied(AccessDeniedException e){
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(problem(403,"Permission denied.",Map.of()));
     }
     @ExceptionHandler(CannotAcquireLockException.class)
     ResponseEntity<?> contention(CannotAcquireLockException e){

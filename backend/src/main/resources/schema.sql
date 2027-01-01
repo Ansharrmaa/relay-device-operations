@@ -49,3 +49,10 @@ CREATE TABLE IF NOT EXISTS change_log(
  id bigint AUTO_INCREMENT PRIMARY KEY,kind varchar(40),entity varchar(40),created bigint,published boolean default false, INDEX(published,id));
 CREATE TABLE IF NOT EXISTS demo_inbox(incident bigint PRIMARY KEY,recipient varchar(120),received bigint);
 CREATE TABLE IF NOT EXISTS install_history(version int PRIMARY KEY,installed bigint);
+CREATE TABLE IF NOT EXISTS retry_audit(
+ id bigint AUTO_INCREMENT PRIMARY KEY,
+ queue varchar(16) NOT NULL,job_id varchar(40) COLLATE utf8mb4_bin NOT NULL,
+ previous_attempts int NOT NULL,previous_error varchar(250),
+ actor varchar(120) NOT NULL,note varchar(300) NOT NULL,requested bigint NOT NULL,
+ INDEX idx_retry_job(queue,job_id,id)
+) DEFAULT CHARSET=utf8mb4;

@@ -12,7 +12,8 @@ From the Appscrip project folder use one command at a time.
 
 | Command | Effect |
 |---|---|
-| .\docker-local.ps1 up | Build and start the containers. Run after source changes. |
+| .\docker-local.ps1 up | Build and start the containers in demo mode. Run after source changes. |
+| .\docker-local.ps1 up -Auth | Enable protected mode (`OPS_AUTH_ENABLED=true`) with six generated private credentials in `.local/compose.env`, then build and start. |
 | .\docker-local.ps1 start | Reuse built images after stopping or rebooting. |
 | .\docker-local.ps1 status | Show the three services. |
 | .\docker-local.ps1 verify | Check the Java API, nginx page and three devices through the proxy. |

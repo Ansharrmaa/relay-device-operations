@@ -13,10 +13,19 @@ const formatValue=(metric:string,value:any)=>{
  if(metric==='smoke_detected')return Number(value)>0?'Smoke':'Clear'
  return value+(metric==='battery'?'%':'°C')
 }
+const formatAge=(ms:number|null|undefined)=>{
+ if(ms==null)return '—'
+ if(ms<1000)return Math.round(ms)+'ms'
+ return (ms/1000).toFixed(1)+'s'
+}
 const display=(e:Row)=>formatValue(e.kind,e.reading)
+type Session={enabled:boolean,username?:string,role:string,csrf?:string}
+let csrf=''
 async function request(path:string,body?:Row,method=body?'POST':'GET'){
  const headers:Record<string,string>=body!==undefined?{'Content-Type':'application/json'}:{}
+ if(csrf && method!=='GET')headers['X-CSRF-TOKEN']=csrf
  const r=await fetch(api+path,{method,headers,body:body!==undefined?JSON.stringify(body):undefined})
+ if(r.status===401 && path!=='/auth/session')window.dispatchEvent(new Event('session-expired'))
  const text=await r.text()
  if(!r.ok){
    let problem:Row={}
@@ -77,7 +86,134 @@ function resolutionWarning(info:Row,now:number){
    : inc.comparison==='GT' ? val>Number(inc.threshold) : val<Number(inc.threshold)
  return violating?`Warning: latest ${inc.metric} reading (${formatValue(inc.metric,latest.reading)}) still violates this rule. Confirm the repair or note why it is being closed.`:''
 }
-function App(){
+function RecoveryPanel({receiver,live,tick,onChanged}:{receiver:boolean,live:boolean,tick:number,onChanged:()=>void}){
+ const [failedEvents,setFailedEvents]=useState<Row[]>([])
+ const [failedNotes,setFailedNotes]=useState<Row[]>([])
+ const [audit,setAudit]=useState<Row[]>([])
+ const [reasons,setReasons]=useState<Record<string,string>>({})
+ const [recError,setRecError]=useState(''),[recNotice,setRecNotice]=useState('')
+ const [busyKey,setBusyKey]=useState('')
+ async function loadAll(){
+   try{
+     const [ev,no,au]=await Promise.all([
+       request('/operations/failures/events?limit=25'),
+       request('/operations/failures/notifications?limit=25'),
+       request('/operations/retries?limit=25')
+     ])
+     setFailedEvents(ev);setFailedNotes(no);setAudit(au);setRecError('')
+   }catch(e){setRecError((e as Error).message)}
+ }
+ useEffect(()=>{loadAll()},[tick])
+ async function loadOlderAudit(){
+   const last=audit.at(-1)
+   if(!last)return
+   try{
+     const more:Row[]=await request('/operations/retries?limit=25&before='+last.id)
+     if(more.length)setAudit(prev=>[...prev,...more])
+   }catch(e){setRecError((e as Error).message)}
+ }
+ async function retryJob(queue:'events'|'notifications',job:Row){
+   const key=queue+':'+job.id
+   const reason=(reasons[key]||'').trim()
+   if(!reason){setRecError('Enter a reason before retrying.');return}
+   setBusyKey(key);setRecError('');setRecNotice('')
+   try{
+     await request(`/operations/failures/${queue}/${encodeURIComponent(String(job.id))}/retry`,
+       {expectedVersion:job.version,reason})
+     setReasons(prev=>({...prev,[key]:''}))
+     setRecNotice(`Requeued ${queue} job ${job.id}.`)
+   }catch(e){setRecError((e as Error).message)}
+   finally{setBusyKey('');await loadAll();onChanged()}
+ }
+ return <>
+ <h3>Admin recovery</h3>
+ {recError&&<p role="alert">{recError}</p>}
+ {recNotice&&<p role="status">{recNotice}</p>}
+ <h3>Failed events ({failedEvents.length})</h3>
+ {!failedEvents.length?<p className="muted">No failed events waiting for recovery.</p>:failedEvents.map(job=>{
+   const key='events:'+job.id
+   return <div className="row" key={key}>
+     <b>{job.id}</b>
+     <span>{job.device} · {job.attempts} attempts · {job.error||'Processing failed'} · {time(job.created)}</span>
+     <div className="retry-box">
+       <input aria-label={'Retry reason for event '+job.id} placeholder="Reason for manual retry" maxLength={300}
+         value={reasons[key]||''} onChange={e=>setReasons(p=>({...p,[key]:e.target.value}))}/>
+       <button disabled={!live||busyKey===key} onClick={()=>retryJob('events',job)}>Retry event</button>
+     </div>
+   </div>
+ })}
+ <h3>Failed notifications ({failedNotes.length})</h3>
+ {!receiver&&failedNotes.length>0&&<p role="status">Restore the receiver before retrying failed notifications.</p>}
+ {!failedNotes.length?<p className="muted">No failed notifications waiting for recovery.</p>:failedNotes.map(job=>{
+   const key='notifications:'+job.id
+   return <div className="row" key={key}>
+     <b>Incident #{job.id}</b>
+     <span>{job.device} · {job.attempts} attempts · {job.error||'Delivery failed'} · {time(job.created)}</span>
+     <div className="retry-box">
+       <input aria-label={'Retry reason for notification '+job.id} placeholder="Reason for manual retry" maxLength={300}
+         value={reasons[key]||''} onChange={e=>setReasons(p=>({...p,[key]:e.target.value}))}/>
+       <button disabled={!live||!receiver||busyKey===key} onClick={()=>retryJob('notifications',job)}>Retry notification</button>
+     </div>
+   </div>
+ })}
+ <h3>Retry audit history</h3>
+ {!audit.length?<p className="muted">No manual retries recorded yet.</p>:audit.map(entry=><div className="row" key={entry.id}>
+   <b>#{entry.id} · {entry.queue} · {entry.jobId}</b>
+   <span>{entry.actor} · {entry.previousAttempts} prior attempts · {entry.reason} · {time(entry.requested)}</span>
+ </div>)}
+ {audit.length>=25&&<button type="button" className="plain" onClick={loadOlderAudit}>Load older audit entries</button>}
+ </>
+}
+function SessionGate(){
+ const [session,setSession]=useState<Session>()
+ const [message,setMessage]=useState(''),[busy,setBusy]=useState(false)
+ async function refresh(preserveMessage=false){
+   try{
+     const result:Session=await request('/auth/session')
+     csrf=result.csrf||''
+     setSession(result)
+   }catch{
+     if(!preserveMessage)setMessage('Cannot connect to Relay. Check that the API is running.')
+   }
+ }
+ useEffect(()=>{
+   function expired(){setSession(undefined);setMessage('Your session ended. Please sign in again.');refresh(true)}
+   window.addEventListener('session-expired',expired)
+   refresh()
+   return ()=>window.removeEventListener('session-expired',expired)
+ },[])
+ if(session?.role)return <App session={session} logout={async()=>{
+   try{await request('/auth/logout',{});setSession(undefined);setMessage('');await refresh()}
+   catch{setMessage('Sign out failed. Check your connection and retry.')}
+ }} message={message}/>
+ return <main><header><b>◈ &nbsp; RELAY</b></header><section>
+ <h1>Sign in to Relay</h1>
+ {message&&<p role="alert">{message}</p>}
+ {!session?(message?<button onClick={()=>refresh()}>Retry</button>:<p>Connecting…</p>):
+ <form onSubmit={async e=>{
+   e.preventDefault()
+   const fields=new FormData(e.currentTarget)
+   setBusy(true);setMessage('')
+   try{
+     const r=await fetch(api+'/auth/login',{method:'POST',headers:{'X-CSRF-TOKEN':csrf},
+       body:new URLSearchParams({username:String(fields.get('username')),password:String(fields.get('password'))})})
+     if(!r.ok){
+       setMessage(r.status===401?'Invalid username or password.':'Sign in failed. Please retry.')
+       await refresh(true)
+     }else{
+       await refresh()
+     }
+   }catch{setMessage('Cannot reach the API. Please retry.')}
+   finally{setBusy(false)}
+ }}>
+ <div className="fields"><label>Username<input name="username" autoComplete="username" required/></label>
+ <label>Password<input name="password" type="password" autoComplete="current-password" required/></label></div>
+ <button disabled={busy}>Sign in</button></form>}
+ </section></main>
+}
+function App({session,logout,message}:{session:Session,logout:()=>void,message:string}){
+ const admin=session.role==='ADMIN'||session.role==='DEMO'
+ const canAct=admin||session.role==='OPERATOR'
  const [data,update]=useState<Snapshot>()
  const [page,go]=useState('Overview'),[device,select]=useState(''),[issue,inspect]=useState<number>()
  const [note,write]=useState(''),[draft,edit]=useState<Row>(),[info,show]=useState<Row>()
@@ -96,13 +232,17 @@ function App(){
  }
  useEffect(()=>{
   const s=new EventSource(api+'/stream')
-  // A new stream does not replay changes missed while disconnected.
   function refresh(){
     load()
     bumpHistory(t=>t+1)
   }
   s.onopen=()=>{connected.current=true;setSseUp(true);refresh()}
-  s.onerror=()=>{connected.current=false;setSseUp(false)}
+  s.onerror=()=>{
+    connected.current=false;setSseUp(false)
+    if(session.enabled){
+      request('/auth/session').then(res=>{if(!res?.role)window.dispatchEvent(new Event('session-expired'))}).catch(()=>{})
+    }
+  }
   s.onmessage=e=>{
     try{
       const msg=JSON.parse(e.data)
@@ -112,7 +252,7 @@ function App(){
   load()
   const t=setInterval(()=>connected.current?load():refresh(),5000)
   return ()=>{s.close();clearInterval(t)}
- },[])
+ },[session.enabled])
  const history=page==='Events'||page==='Incidents'
  const [cursors,turn]=useState<string[]>([])
  const [result,put]=useState<{items:Row[],nextCursor:string|null}>()
@@ -125,7 +265,6 @@ function App(){
      .then(r=>{if(active){put(r);setHistoryError('')}})
      .catch(e=>{if(active)setHistoryError(e.message)})
    return ()=>{active=false}
-   // Keep older pages stable. Only the first page follows the feed.
  },[page,device,state,cursor,cursor===''?historyTick:0])
  function reset(){turn([]);put(undefined);show(undefined);traceId('');inspect(undefined);setHistoryError('');setDetailError('')}
  const list=result?.items||[]
@@ -162,6 +301,8 @@ function App(){
  const offlineCount=data?data.devices.filter(d=>status(d)==='Offline').length:0
  const neverSeenCount=data?data.devices.filter(d=>status(d)==='Never seen').length:0
  return <main><header><b>◈ &nbsp; RELAY</b><span>{!live?'Reconnecting · read only':sseUp?'● Connected':'● Connected · polling'} · {time(data?.now||0)} ({tz})</span></header>
+ {session.enabled&&<div className="row session-bar"><span>Signed in as <b>{session.username}</b><span className="role-pill">{session.role}</span></span><button className="plain" onClick={logout}>Sign out</button></div>}
+ {message&&<p role="alert">{message}</p>}
  <nav>{labels.map(p=><button key={p} aria-current={p===page?'page':undefined} onClick={()=>navigate(p)}>{p}</button>)}</nav>
  <div className="row title"><div><small>OPERATIONS / {page.toUpperCase()}</small><h1>{overview?'Device operations':page}</h1></div>
  {['Overview','Devices','Events','Incidents'].includes(page)&&<select aria-label="Filter devices" value={device} onChange={e=>{select(e.target.value);reset()}}><option value="">All sites</option>{data?.devices.map(d=><option key={d.id} value={d.id}>{d.site} · {d.id}</option>)}</select>}</div>
@@ -177,7 +318,7 @@ function App(){
  <b>{d.temperature==null?'—':d.temperature+'°C'}</b><span>Temp {time(d.temperatureAt)}</span>
  {page==='Devices'&&<span>Battery {d.battery==null?'—':d.battery+'%'} ({time(d.batteryAt)}) · Smoke {d.smoke==null?'—':Number(d.smoke)>0?'Yes':'No'} ({time(d.smokeAt)})</span>}
  <button className="plain" onClick={()=>{select(d.id);navigate('Events')}}>History →</button></div>)}</section>}
- {data.health.demo&&overview&&<section><h3>Test a reading · {device||'D1'}</h3><fieldset disabled={!live||busy}>
+ {admin&&data.health.demo&&overview&&<section><h3>Test a reading · {device||'D1'}</h3><fieldset disabled={!live||busy}>
  {[75,95,96,72].map(value=><button key={value} onClick={()=>command('/events',{eventId:crypto.randomUUID(),deviceId:device||'D1',timestamp:new Date().toISOString(),eventType:'temperature',payload:{value,unit:'C'}})}>Send {value}°C</button>)}</fieldset></section>}
  {(overview||page==='Incidents')&&<section><div className="row"><h3>{overview?'Needs attention':'Recent incidents'}</h3>
  {!overview&&<select value={state} aria-label="Incident state" onChange={e=>{filter(e.target.value);reset()}}><option value="">All states</option>{['OPEN','ACKNOWLEDGED','RESOLVED'].map(s=><option key={s}>{s}</option>)}</select>}</div>
@@ -190,7 +331,7 @@ function App(){
  {info.evidence.map((e:Row)=><p key={e.id}>{time(e.checked)} · {e.reason} · {e.sample?formatValue(e.metric,e.reading)+' · '+e.sample:'Last contact '+time(e.last_contact)}</p>)}
  {info.actions.map((a:Row)=><p key={a.state}>{time(a.acted)} · {a.actor} · {a.state}{a.note?' · '+a.note:''}</p>)}
  {(()=>{const w=resolutionWarning(info,data.now);return w?<p role="status" className="hot">{w}</p>:null})()}
- {selected.state!=='RESOLVED'&&<fieldset disabled={busy||!live||!!detailError}><input aria-label="Note" placeholder="Optional note" maxLength={500} value={note} onChange={e=>write(e.target.value)}/>
+ {canAct&&selected.state!=='RESOLVED'&&<fieldset disabled={busy||!live||!!detailError}><input aria-label="Note" placeholder="Optional note" maxLength={500} value={note} onChange={e=>write(e.target.value)}/>
  <button onClick={()=>command('/incidents/'+selected.id+(selected.state==='OPEN'?'/acknowledge':'/resolve'),{note,expectedRevision:selected.revision})}>{selected.state==='OPEN'?'Acknowledge':'Confirm resolution'}</button></fieldset>}</article>}
  {!incidents.length&&(overview||result)&&<p>No incidents for this view.</p>}
  {incidents.map(i=><div key={i.id} className="row"><b>#{i.id} · {i.device} · {i.name}</b><strong className={i.state==='OPEN'?'hot':''}>{i.state}</strong><span>{i.matches} matches · {i.delivery||'Imported'}</span><button onClick={()=>open(i)}>Inspect</button></div>)}</section>}
@@ -201,17 +342,28 @@ function App(){
  {info.decisions.map((d:Row)=><p key={d.id}>Rule {d.rule_id} v{d.version} · {d.reason} {d.incident?'· Incident #'+d.incident:''}</p>)}</article>}
  {(overview?data.events.filter(e=>!device||e.device===device).slice(0,6):list).map(e=><div key={e.id} className="row"><span>{new Date(e.received).toLocaleDateString()} · {time(e.received)} {e.replay?'· Replay':''}</span><b>{e.device} · {display(e)}</b><span>{e.reason||e.status}</span><button className="plain" onClick={()=>{if(overview)navigate('Events');traceId(e.id)}}>Trace</button></div>)}</section>}
  {history&&<div className="row"><button disabled={!cursors.length} onClick={()=>{turn(cursors.slice(0,-1));show(undefined);inspect(undefined);traceId('')}}>← Newer</button><span>Page {cursors.length+1}</span><button disabled={!result?.nextCursor} onClick={()=>{turn([...cursors,result!.nextCursor!]);put(undefined);show(undefined);inspect(undefined);traceId('')}}>Older →</button></div>}
- {page==='Rules'&&<section><fieldset disabled={busy||!live} className="stack">
+ {page==='Rules'&&<section>{!admin&&<p>Only administrators can change rules.</p>}<fieldset disabled={!admin||busy||!live} className="stack">
  {draft?<Editor rule={draft} devices={data.devices} cancel={()=>edit(undefined)} save={body=>command('/rules'+(draft.rule_id?'/'+draft.rule_id:''),body,draft.rule_id?'PATCH':'POST')}/>:<button onClick={()=>edit({})}>+ New rule</button>}
  {data.rules.map(r=><div className="row" key={r.rule_id}><b>{r.name} · v{r.version}</b>
  <span>{r.device||'All devices'} · {r.seconds?r.seconds+'s silent':r.metric+(r.comparison?(r.comparison==='GT'?' > ':' < ')+r.threshold:'')} · {r.recipient}</span>
  <strong>{r.enabled?'Enabled':'Disabled'}</strong><button className="plain" disabled={!!draft} onClick={()=>edit(r)}>Edit</button></div>)}</fieldset></section>}
  {page==='Health'&&<section><h3>Background processing</h3>
+ <div className="stats">
+   <article><small>Worker</small><h2>{data.health.workerEnabled===false?'Paused':'Active'}</h2></article>
+   <article><small>Last run age</small><h2>{formatAge(data.health.lastRunAgeMs)}</h2></article>
+   <article><small>Pending events</small><h2>{data.health.waiting}</h2></article>
+   <article><small>Oldest pending</small><h2>{formatAge(data.health.oldestPendingMs)}</h2></article>
+   <article><small>Failed events</small><h2>{data.health.failed}</h2></article>
+   <article><small>Pending / failed alerts</small><h2>{(data.health.notificationsPending??0)+' / '+(data.health.notificationsFailed??0)}</h2></article>
+ </div>
  <p>Worker last ran {time(data.health.worker)} · {data.health.waiting} pending · {data.health.failed} failed</p>
- {data.health.demo&&<button disabled={!live||busy} onClick={()=>command('/demo/receiver?enabled='+!data.health.receiver,{})}>{data.health.receiver?'Pause demo inbox':'Restore demo inbox'}</button>}
+ {admin&&data.health.demo&&<button disabled={!live||busy} onClick={()=>command('/demo/receiver?enabled='+!data.health.receiver,{})}>{data.health.receiver?'Pause demo inbox':'Restore demo inbox'}</button>}
+ {session.role==='ADMIN'
+   ?<RecoveryPanel receiver={!!data.health.receiver} live={live} tick={historyTick} onChanged={()=>{bumpHistory(t=>t+1);load()}}/>
+   :<p className="muted">{session.enabled?'Only administrators can inspect failed-job details or trigger manual retries.':'Failed-job recovery requires protected mode (OPS_AUTH_ENABLED=true) signed in as admin.'}</p>}
  <h3>Recent notifications</h3>{data.health.deliveries.map((n:Row)=><div className="row" key={n.incident}><b>Incident #{n.incident} · {n.recipient}</b><span>{n.status} · {n.attempts} attempts</span>{n.error}</div>)}
  {data.health.demo&&<><h3>Demo inbox</h3>{(!data.health.inbox||!data.health.inbox.length)?<p>No delivered inbox messages yet.</p>:data.health.inbox.map((m:Row)=><div className="row" key={m.incident}><b>Incident #{m.incident} · {m.recipient}</b><span>Delivered {time(m.received)}</span></div>)}</>}</section>}
  </>}
  </main>
 }
-createRoot(document.getElementById('root')!).render(<App/>)
+createRoot(document.getElementById('root')!).render(<SessionGate/>)

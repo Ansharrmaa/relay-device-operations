@@ -29,7 +29,7 @@ class PlatformUnitTests {
 
     private Api newApi(JdbcTemplate db, TransactionTemplate tx) {
         Worker worker = mock(Worker.class);
-        return new Api(db, tx, worker);
+        return new Api(db, tx, worker, mock(Access.class));
     }
 
     @Test

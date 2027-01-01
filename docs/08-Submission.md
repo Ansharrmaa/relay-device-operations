@@ -10,11 +10,12 @@ Start with the [README](../README.md) for the platform and required Java device 
 
 ```mermaid
 flowchart LR
-    Sim["Java Simulator<br/>.simulator/ local buffer"] -->|POST /api/v1/events & heartbeat| Api["Spring Boot API (Java 21)<br/>16 KB limit · InputChecks · SSE"]
-    Op["Operator Browser<br/>React + TypeScript"] <-->|HTTP /api/v1 & SSE /stream| Proxy["Vite Dev or nginx Proxy"]
-    Proxy <--> Api
-    Api -->|short tx: fleet -> samples| DB[("MySQL 8.4 InnoDB<br/>samples · fleet · rules · cases_log<br/>active_incidents · notifications · change_log")]
-    Worker["Scheduled Worker (same JVM)<br/>eval · inactivity scan · per-item notify"] <--> DB
+    Sim["Java Simulator<br/>.simulator/ local buffer<br/>optional X-Device-Key"] -->|POST /api/v1/events & heartbeat| Sec["Spring Security (Access.java)<br/>BCrypt · Sessions · CSRF · RBAC<br/>constant-time device keys"]
+    Op["Operator Browser<br/>React + TypeScript<br/>Login · Role UI · Recovery"] <-->|HTTP /api/v1 & SSE /stream| Proxy["Vite Dev or nginx Proxy"]
+    Proxy <--> Sec
+    Sec --> Api["Spring Boot API (Java 21)<br/>16 KB limit · InputChecks · Recovery"]
+    Api -->|short tx: fleet -> samples| DB[("MySQL 8.4 InnoDB<br/>fleet · samples · rules · cases_log<br/>active_incidents · notifications<br/>retry_audit · change_log")]
+    Worker["Parallel Device Worker (3 threads)<br/>eval · inactivity scan · per-item notify"] <--> DB
     Worker -->|local delivery| Inbox[("demo_inbox")]
     Api -->|dedicated sse-publisher thread| Proxy
 ```
@@ -49,8 +50,13 @@ All business routes use /api/v1. Read the design documents as intended scope. Th
 | Work | GET /incidents/{id}, /incidents/{id}/evidence | Actions and the latest 100 evidence records. |
 | Transition | POST /incidents/{id}/acknowledge or /resolve | expectedRevision and optional note. 409 means reload before acting. |
 | Updates | GET /stream | SSE batches of committed changes and heartbeat messages. |
-| Support | GET /operations | Pending, failed, last worker run and recent notifications. |
-| Fault simulation | POST /demo/receiver?enabled=false | Local demo only. Restore with enabled=true. |
+| Support | GET /operations | Worker status, `lastRunAgeMs`, `waiting`, `failed`, `oldestPendingMs`, pending/failed notification counts, recent deliveries, and demo inbox (when `demo=true`). |
+| Auth (protected mode) | GET /auth/session, POST /auth/login, POST /auth/logout | Session state + CSRF token, BCrypt form login (`204`/`401`), session-invalidating logout (`204`). Requires 6 distinct 32–64 char secrets when `OPS_AUTH_ENABLED=true`. |
+| Recovery (ADMIN only) | GET /operations/failures/{events\|notifications}, GET /operations/retries, POST /operations/failures/{queue}/{id}/retry | Cursor-paginated failed jobs and `retry_audit` history; manual retry requires `expectedVersion` and `reason`, prevents duplicates via `FOR UPDATE`, blocks notification retry while receiver is paused (`409`). |
+| Fault simulation | POST /demo/receiver?enabled=false | Local demo only (`ADMIN` in protected mode). Restore with enabled=true. |
+
+### Database tables & key indexes
+Core tables in `backend/src/main/resources/schema.sql`: `fleet`, `samples` (`idx_samples_device_received_id`, `idx_samples_queue`), `latest_readings`, `rules`, `rule_versions`, `cases_log` (`idx_cases_state`, `idx_cases_opened_id`), `active_incidents`, `decisions`, `links`, `actions`, `outage_markers`, `notifications` (`idx_notifications_queue`), `retry_audit` (`idx_retry_job`), `change_log`, `demo_inbox`, and `install_history`. Idempotent index checks run at startup via `Operations.java` so existing volumes upgrade automatically.
 
 Occurrence and receipt times in responses are epoch milliseconds. Existing short list endpoints remain for compatibility. The history endpoints sort by timestamp and ID. A cursor remains stable for a static dataset. During live writes the first page refreshes automatically. Return to page one for newer items. Validation errors include a request identifier. This is not end-to-end distributed tracing.
 
@@ -60,9 +66,12 @@ The release checks used local Docker Compose on Ubuntu under WSL 2, MySQL 8.4, C
 
 | Check | Result |
 | --- | --- |
-| Java, React and simulator | Seven Java unit tests passed. The Windows Maven run supplied Mockito as a Java agent because automatic attachment stalled. Strict TypeScript and the Vite production build passed. The Java simulator ran from source. |
-| Workflow | Ten concurrent submissions of one ID produced one acceptance and nine duplicates. Conflicting IDs, rule boundaries, delayed data, 100-event burst, smoke and battery rules, stale edits, inactivity grouping, notification retry and resolution passed. |
-| API contracts | The fresh workflow dataset returned 108 distinct events and six incidents across pages. Invalid filters and cursors, size and version checks passed. |
+| Java, React and simulator | **12/12** Java unit tests passed (`AccessTests` 5 + `PlatformUnitTests` 7). Strict TypeScript, Vite production build, and `javac --release 21 simulator/Simulator.java` passed. |
+| Protected mode & failed-job recovery (`tests/recovery.mjs`) | Passed unauthenticated `401` (HTTP + SSE), bad password `401`, login/logout, CSRF `403`, Viewer/Operator/Admin RBAC `403`, per-device `X-Device-Key` checks, seeded failed event recovery, 4 auto attempts → `FAILED`, blocked retry while paused (`409`), **5× competing retries → `[202,409,409,409,409]`**, 1 audit row, and 1 inbox delivery. |
+| Auth & Admin recovery browser E2E (`tests/auth-browser.cjs`) | Passed in headless Chrome: wrong password error, 390 px login screen, Viewer read-only + sign out, device-key event + Operator acknowledge attribution + RBAC + sign out, **Admin recovery dashboard retrying a real failed event + audit history**, 390 px mobile width across Overview/Health/Incidents/Rules, resolution attribution, and sign out. |
+| Load benchmark (`tests/load.mjs`, 8 clients, MySQL 8.4) | **24 events:** `28.2 accept/s`, `p50=100ms`, `p95=633.1ms` (warm-up), drained `1.61s`, `0 failed`. **300 events:** `74.0 accept/s`, `p50=103.7ms`, `p95=172.3ms`, drained **`7.82s`**, `0 failed`. **600 events:** `85.7 accept/s`, `p50=88.9ms`, `p95=139.5ms`, drained **`13.12s`**, `0 failed`. *(Previously 300 events took 11.17s before parallel device processing + queue indexes.)* |
+| Workflow | Ten concurrent submissions of one ID produced one acceptance and nine duplicates. Conflicting IDs, underscore IDs, unknown device `404`, rule boundaries, delayed data, 100-event burst, smoke false/true, battery `LT` fleet rule, missing `expectedVersion -> 422`, stale edits, inactivity dedup and re-alert after fresh contact, notification retry, and resolution passed. |
+| API contracts | Traversed **1,032 distinct events** and 6 incidents across pages with zero duplicates. Invalid filters/cursors, size (`413`), version checks, and demo-mode `401` block on `/operations/failures/events` passed. |
 | Browser | Event pagination, two-window changes, read-only actions offline, recovery, resolution and six screens at 390 px passed. |
 | History recovery | Chrome received changes to both Events and Incidents with the event stream blocked. A separate heartbeat-only stream reconnection refreshed the history without a new change message. |
 | Older incident | From Overview, Chrome opened the oldest of 17 open cases. The evidence matched, the draft survived a new incident, and acknowledgement and resolution updated the selected case. |
@@ -100,6 +109,6 @@ Before exposure, replace fixed demo identity with authenticated staff and per-de
 
 Pilot one site. Back up MySQL and rehearse restoration, retain previous frontend and API builds, and compare receipt counts, decision counts and latency. Roll back application builds together if commitments regress. Never assume legacy tables include newer data. Reconcile recent events before a data rollback. Use explicit versioned migrations before multi-instance deployment.
 
-Remaining limitations include a local inbox, single-instance publication, capped evidence detail, no manual failed-job management UI, no sustained load benchmark and no tested database disaster recovery. Older readings can be retained without an alert. Agree on retrospective hazard handling with the client.
+Remaining limitations include a local inbox (no external email/SMS provider), single-instance SSE fan-out, in-memory user store (3 fixed roles via env vars; no dynamic user management or SSO), capped evidence detail (100 rows), no sustained multi-hour soak test, and no tested database disaster recovery. Older readings are retained without an alert pending client policy.
 
 For scale, measure queue age, ingestion latency and MySQL lock waits before splitting services. Add stateless API replicas behind a load balancer only after coordinating schema migrations and providing fan-out of committed changes to every SSE publisher. Partition worker ownership by device to preserve ordering. If the database queue becomes the bottleneck, relay committed work through a durable broker with idempotent consumers. Use retention and archival policies to bound history growth.

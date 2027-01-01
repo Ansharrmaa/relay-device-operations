@@ -13,7 +13,7 @@ Start with the [implemented architecture, test record and trade-offs](docs/08-Su
 
 ## 1. Start the platform
 
-Choose one setup. Run commands from the directory containing `compose.yaml`. Install a JDK 21 or newer on the host for the simulator. Docker builds both applications, so the Docker paths require no local Node, Maven or MySQL installation. Use a private machine with the listed ports free. The demo has no login or device credentials.
+Choose one setup. Run commands from the directory containing `compose.yaml`. Install a JDK 21 or newer on the host for the simulator. Docker builds both applications, so the Docker paths require no local Node, Maven or MySQL installation. Use a private machine with the listed ports free. Demo mode (`OPS_AUTH_ENABLED=false`) has no login; **protected mode** (`OPS_AUTH_ENABLED=true`) enables Spring Security login, role-based access (`admin`, `operator`, `viewer`), CSRF protection, per-device `X-Device-Key` auth, and the Admin recovery dashboard.
 
 ### Docker Compose on Linux, macOS or Windows
 
@@ -26,6 +26,7 @@ cp .env.example .env
 In PowerShell use `Copy-Item .env.example .env`. Edit `.env` before starting.
 
 - Set `OPS_PASSWORD` to a new private random value, such as 32 random hexadecimal characters. Keep this value with the database volume. Never submit the file.
+- For protected mode (login + RBAC + device keys + admin recovery), set `OPS_AUTH_ENABLED=true` and provide six distinct 32–64 character printable ASCII credentials for `OPS_ADMIN_PASSWORD`, `OPS_OPERATOR_PASSWORD`, `OPS_VIEWER_PASSWORD`, `OPS_KEY_D1`, `OPS_KEY_D2`, and `OPS_KEY_D3`. Startup fails fast if any credential is missing, weak, or reused.
 - For the local walkthrough below set `OPS_DEMO=true`. This enables the reading buttons and the demo inbox controls. The default `false` keeps those controls hidden. Re-run the startup command after changing the setting.
 - Leave `UI_PORT=5173` and `API_PORT=8096` unless they are occupied. Use the chosen ports in all URLs below.
 
@@ -46,6 +47,8 @@ For this alternative run the bundled launcher in PowerShell. It uses the Ubuntu 
 .\docker-local.ps1 up
 .\docker-local.ps1 verify
 ```
+
+To enable protected mode (login, RBAC, device keys, and Admin recovery) with auto-generated private credentials in `.local/compose.env`, run `.\docker-local.ps1 up -Auth`.
 
 Open [the WSL dashboard](http://127.0.0.1:5183/). The API listens on port **8106**. Stop with `.\docker-local.ps1 down`. See [Docker notes](docs/10-Docker.md) for lifecycle and storage details.
 
@@ -84,7 +87,7 @@ $env:API_URL='http://127.0.0.1:8106/api/v1'
 java simulator/Simulator.java
 ```
 
-For a custom port in a POSIX shell use `API_URL=http://127.0.0.1:8096/api/v1 java simulator/Simulator.java` with your port. A previously set `API_URL` overrides the default. Keep the same terminal and working directory during the demonstration.
+For a custom port in a POSIX shell use `API_URL=http://127.0.0.1:8096/api/v1 java simulator/Simulator.java` with your port. A previously set `API_URL` overrides the default. In protected mode (`OPS_AUTH_ENABLED=true`), also set `OPS_KEY_D1`, `OPS_KEY_D2`, and `OPS_KEY_D3` in the simulator terminal so each device sends its matching `X-Device-Key` header. Keep the same terminal and working directory during the demonstration.
 
 1. Wait for D1, D2 and D3 to send readings. Each device samples every five seconds.
 2. Create an enabled **No contact** rule for D2 with a duration of **30 seconds**. Type `D2 off` in the simulator terminal. Watch the buffered count grow. One inactivity incident should appear after the threshold and the next worker scan.

@@ -1,6 +1,9 @@
 package local.appscrip;
 
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.stream.Collectors;
+import jakarta.annotation.PreDestroy;
 import java.math.BigDecimal;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -18,6 +21,18 @@ class Worker {
     @Value("${ops.worker}") boolean enabled;
     volatile boolean receiver=true;
     volatile long lastRun;
+    // The JDBC pool also serves interactive requests. Reserve most connections for them.
+    private final ExecutorService evaluators=Executors.newFixedThreadPool(3);
+    @PreDestroy
+    void stop(){
+        evaluators.shutdown();
+        try{
+            if(!evaluators.awaitTermination(5,TimeUnit.SECONDS))evaluators.shutdownNow();
+        }catch(InterruptedException ex){
+            evaluators.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
     Worker(JdbcTemplate db,TransactionTemplate tx){this.db=db;this.tx=tx;}
     long now(){return System.currentTimeMillis();}
     void change(String kind,Object id){
@@ -25,6 +40,7 @@ class Worker {
     }
     long key(){return db.queryForObject("SELECT LAST_INSERT_ID()",Long.class);}
     long retry(int attempts){return now()+switch(attempts){case 0->1000;case 1->5000;default->30000;};}
+
     private static String truncate(String text){
         return text.length()<=250?text:text.substring(0,250);
     }
@@ -33,15 +49,29 @@ class Worker {
     @Scheduled(fixedDelay=300,initialDelay=1500)
     void process(){
         if(!enabled)return;
-        lastRun=now();
-        var batch=db.queryForList("SELECT id,attempts,device FROM samples WHERE status='PENDING' AND due<=? ORDER BY received,id LIMIT 32",now());
+        // Don't sleep between full batches when replay has built up a backlog.
+        for(int round=0;round<4;round++){
+            lastRun=now();
+            var batch=db.queryForList("SELECT id,device FROM samples WHERE status='PENDING' AND due<=? ORDER BY received,id LIMIT 32",now());
+            if(batch.isEmpty())return;
+            var groups=batch.stream().collect(Collectors.groupingBy(item->(String)item.get("device")));
+            var tasks=groups.values().stream().map(items->CompletableFuture.runAsync(
+                ()->processDevice(items),evaluators)).toArray(CompletableFuture[]::new);
+            CompletableFuture.allOf(tasks).join();
+            if(batch.size()<32)return;
+        }
+    }
+
+    // Each device keeps receipt order within a batch. A failed row rolls back independently.
+    private void processDevice(List<Map<String,Object>> batch){
         for(var item:batch){
             Object id=item.get("id");
             String device=(String)item.get("device");
             try{tx.executeWithoutResult(s->evaluate(id,device));}
             catch(RuntimeException ex){
                 log.error("Processing failed event={} device={}",id,device,ex);
-                String summary=truncate(ex.getClass().getSimpleName()+": "+Objects.toString(ex.getMessage(),"Processing error"));
+                // Database exceptions may contain raw SQL. Keep details in the server log.
+                String summary="Processing failed ("+ex.getClass().getSimpleName()+")";
                 try{
                     tx.executeWithoutResult(s->{
                         // Consistent fleet -> samples lock order prevents AB-BA deadlocks with Api.accept.
@@ -52,6 +82,10 @@ class Worker {
                         boolean terminal=n>=3;
                         db.update("UPDATE samples SET reason=?,attempts=attempts+1,status=?,due=? WHERE id=? AND status='PENDING'",
                             summary,terminal?"FAILED":"PENDING",terminal?0L:retry(n),id);
+                        if(terminal){
+                            log.error("Event exhausted retries event={} device={} attempts={}",id,device,n+1);
+                            change("event.failed",id);
+                        }
                     });
                 }catch(RuntimeException secondary){
                     log.error("Failed to record retry state event={} device={}",id,device,secondary);
