@@ -492,10 +492,10 @@ function SessionGate() {
                 Username
                 <input className="relay-input" name="username" autoComplete="username" placeholder="admin, operator, or viewer" required />
               </label>
-              <label className="grid gap-1.5 text-xs font-semibold text-slate-700">
-                Password
+              <div className="grid gap-1.5">
+                <label htmlFor="login-password" className="text-xs font-semibold text-slate-700">Password</label>
                 <div className="relative">
-                  <input className="relay-input pr-12" name="password" type={showPw ? 'text' : 'password'} autoComplete="current-password" required />
+                  <input id="login-password" className="relay-input pr-12" name="password" type={showPw ? 'text' : 'password'} autoComplete="current-password" required />
                   <button
                     type="button"
                     onClick={() => setShowPw(v => !v)}
@@ -505,7 +505,7 @@ function SessionGate() {
                     {showPw ? 'Hide' : 'Show'}
                   </button>
                 </div>
-              </label>
+              </div>
               <button type="submit" className="btn-primary w-full" disabled={busy}>
                 {busy ? 'Signing in…' : 'Sign in'}
               </button>
