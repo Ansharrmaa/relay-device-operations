@@ -2,6 +2,12 @@ import React, { useMemo, useState } from 'react'
 import type { DeviceRow } from '../types'
 import { deviceStatus, formatValue } from '../api'
 import { StatusPill, statusToneForConnectivity } from './ui'
+import {
+  INDIA_ISLAND_PATHS,
+  INDIA_LAKSHADWEEP_DOTS,
+  INDIA_LAT_GUIDES,
+  INDIA_MAINLAND_PATH
+} from '../data/indiaMap'
 
 interface FleetMapProps {
   devices: DeviceRow[]
@@ -11,29 +17,6 @@ interface FleetMapProps {
   onSelectDevice: (device: DeviceRow) => void
 }
 
-// Real equirectangular projection (cos 22.5° corrected) on 380 × 400 viewBox
-// Source: simplified Natural Earth India mainland polygon (136 pts)
-const INDIA_PATH =
-  'M136.1,43.4 L147.9,57.3 L146.8,67 L151.2,73 L150.8,79.1 L142.9,77.5 L146,90.6 L156.8,98.1 ' +
-  'L172,106.4 L165.1,111.8 L160.8,122.9 L171.4,127.4 L181.8,133.2 L196.1,139.9 L211.1,141.4 ' +
-  'L217.4,147.5 L225.9,148.6 L239.1,151.4 L248.2,151.2 L249.5,146.5 L248.1,138.9 L248.9,133.8 ' +
-  'L255.6,131.3 L256.5,140.7 L256.7,143 L266.7,147.5 L273.6,145.7 L282.9,146.5 L291.8,146.1 ' +
-  'L292.6,138.8 L288.1,135 L297,133.6 L306.9,124.7 L319.6,117.2 L328.8,120.1 L336.6,115.1 ' +
-  'L341.8,122.5 L338,127.5 L349.9,129.2 L350.7,133.7 L346.9,135.9 L347.8,143.2 L339.9,141.1 ' +
-  'L325.7,149.3 L326.1,156.1 L320,166 L319.4,171.8 L314.6,181.6 L306,178.9 L305.6,191.2 ' +
-  'L303.1,195.2 L304.2,200.3 L298.8,203.1 L293,184.2 L290,184.3 L288.2,191.9 L282.2,185.7 ' +
-  'L285.6,179 L290.5,178.3 L295.6,168.2 L289.3,166.2 L279.1,166.4 L268.6,164.7 L267.7,156.5 ' +
-  'L262.4,155.9 L253.8,150.8 L249.9,158.8 L257.8,165.1 L250.9,169.5 L248.5,173.9 L255.3,177 ' +
-  'L253.4,184.2 L257.2,193.1 L258.9,202.9 L257.3,207.2 L249.9,207.1 L236.3,209.5 L237,218.5 ' +
-  'L231.1,225.5 L215.3,233.5 L203.1,247.5 L194.8,254.9 L183.9,262.7 L183.9,268.2 L178.4,271.1 ' +
-  'L168.5,275.4 L163.4,276 L160.1,285 L162.4,300.5 L163,310.3 L158.3,321.6 L158.3,341.8 ' +
-  'L152.6,342.3 L147.6,351.4 L151,355.3 L141,358.7 L137.3,366.8 L132.9,370.2 L122.5,359.1 ' +
-  'L117.4,342.5 L113.2,330.5 L109.3,324.9 L103.5,313.5 L100.8,298.6 L98.9,291.2 L88.9,274.9 ' +
-  'L84.4,251.9 L81.1,236.7 L81.1,222.3 L79,211.2 L63.1,218.3 L55.3,216.9 L41,202.5 L46.3,198.2 ' +
-  'L43,193.6 L30.2,183.5 L37.5,175.6 L61.6,175.6 L59.4,165.4 L53.3,159.4 L52,150.2 L44.8,144.9 ' +
-  'L56.9,132.5 L69.7,133.4 L81.1,120.9 L88,108.9 L98.7,97 L98.5,88.5 L107.8,81.6 L99,75.8 ' +
-  'L95.2,67.7 L91.3,57.3 L96.7,52.2 L113.3,55.1 L125.5,53.4 L136.1,43.4 Z'
-
 interface CitySpec {
   x: number
   y: number
@@ -42,24 +25,25 @@ interface CitySpec {
   short: string
 }
 
+// Exact Web Mercator projection matching indiaMap.ts (380 × 392 viewBox)
 const CITY_SPECS: Record<string, CitySpec> = {
-  delhi:     { x: 129.2, y: 125.1, labelSide: 'right', short: 'Delhi' },
-  jaipur:    { x: 113.7, y: 145.3, labelSide: 'left',  short: 'Jaipur' },
-  ahmedabad: { x: 78.4,  y: 191.5, labelSide: 'left',  short: 'Ahmedabad' },
-  mumbai:    { x: 81.8,  y: 238.2, labelSide: 'left',  short: 'Mumbai' },
-  pune:      { x: 92.5,  y: 244.9, labelSide: 'right', dy: 6, short: 'Pune' },
-  hyderabad: { x: 143.3, y: 258.3, labelSide: 'right', short: 'Hyderabad' },
-  bengaluru: { x: 133.4, y: 310.8, labelSide: 'left',  dy: 2, short: 'Bengaluru' },
-  chennai:   { x: 162.8, y: 309.5, labelSide: 'right', dy: 2, short: 'Chennai' },
-  kolkata:   { x: 251.5, y: 196.8, labelSide: 'right', short: 'Kolkata' },
-  kochi:     { x: 118.9, y: 346.8, labelSide: 'left',  short: 'Kochi' },
-  lucknow:   { x: 170.3, y: 146.0, labelSide: 'right', short: 'Lucknow' },
-  bhopal:    { x: 131.4, y: 188.6, labelSide: 'right', short: 'Bhopal' },
-  surat:     { x: 81.2,  y: 213.4, labelSide: 'left',  short: 'Surat' },
-  indore:    { x: 114.4, y: 195.0, labelSide: 'left',  short: 'Indore' },
-  chandigarh:{ x: 124.5, y: 99.9,  labelSide: 'right', short: 'Chandigarh' },
-  patna:     { x: 216.2, y: 160.9, labelSide: 'right', short: 'Patna' },
-  guwahati:  { x: 288.6, y: 154.4, labelSide: 'right', short: 'Guwahati' }
+  delhi:     { x: 131.0, y: 127.2, labelSide: 'right', short: 'Delhi' },
+  jaipur:    { x: 115.9, y: 147.5, labelSide: 'left',  short: 'Jaipur' },
+  ahmedabad: { x: 81.9,  y: 193.0, labelSide: 'left',  short: 'Ahmedabad' },
+  mumbai:    { x: 85.1,  y: 237.8, labelSide: 'left',  short: 'Mumbai' },
+  pune:      { x: 95.5,  y: 244.0, labelSide: 'right', dy: 5, short: 'Pune' },
+  hyderabad: { x: 144.5, y: 256.7, labelSide: 'right', short: 'Hyderabad' },
+  bengaluru: { x: 135.1, y: 305.1, labelSide: 'left',  dy: 2, short: 'Bengaluru' },
+  chennai:   { x: 163.4, y: 303.9, labelSide: 'right', dy: 2, short: 'Chennai' },
+  kolkata:   { x: 249.2, y: 198.2, labelSide: 'right', short: 'Kolkata' },
+  kochi:     { x: 121.0, y: 338.0, labelSide: 'left',  short: 'Kochi' },
+  lucknow:   { x: 170.6, y: 148.3, labelSide: 'right', short: 'Lucknow' },
+  bhopal:    { x: 133.2, y: 190.3, labelSide: 'right', short: 'Bhopal' },
+  surat:     { x: 84.6,  y: 214.2, labelSide: 'left',  short: 'Surat' },
+  indore:    { x: 116.7, y: 196.5, labelSide: 'left',  short: 'Indore' },
+  chandigarh:{ x: 126.5, y: 101.3, labelSide: 'right', short: 'Chandigarh' },
+  patna:     { x: 215.0, y: 163.1, labelSide: 'right', short: 'Patna' },
+  guwahati:  { x: 284.9, y: 156.6, labelSide: 'right', short: 'Guwahati' }
 }
 
 const FALLBACK_SPECS: CitySpec[] = [
@@ -69,7 +53,7 @@ const FALLBACK_SPECS: CitySpec[] = [
   { x: 198, y: 176, labelSide: 'right', short: '' }
 ]
 
-const HUB: [number, number] = [149.9, 213.7] // Nagpur geographic center
+const HUB: [number, number] = [150.9, 214.4] // Nagpur geographic center
 
 function locateDevice(site: string, index: number): CitySpec {
   const s = site.toLowerCase()
@@ -133,23 +117,48 @@ export function FleetMap({ devices, now, openByDevice, selectedDevice = '', onSe
 
           {/* Clean monochrome map frame & graticule */}
           <rect x="6" y="6" width="368" height="380" rx="12" fill="url(#oceanGrad)" stroke="#E3E7EE" strokeWidth="1" />
-          <rect x="6" y="6" width="368" height="380" rx="16" fill="url(#mapGridDots)" />
+          <rect x="6" y="6" width="368" height="380" rx="12" fill="url(#mapGridDots)" />
 
-          {/* Subtle latitude guides */}
-          {[116, 214, 312].map(y => (
+          {/* Exact projected latitude guides (10°N, 20°N, 30°N) */}
+          {INDIA_LAT_GUIDES.map(y => (
             <line key={y} x1="16" x2="364" y1={y} y2={y} stroke="#E2E8F0" strokeWidth="0.7" strokeDasharray="3 5" />
           ))}
 
-          {/* Accurate India mainland silhouette */}
-          <path
-            d={INDIA_PATH}
-            fill="url(#indiaLandGrad)"
-            stroke="#64748B"
-            strokeOpacity="0.55"
-            strokeWidth="1.2"
-            strokeLinejoin="round"
-            filter="url(#landShadow)"
-          />
+          {/* High-resolution composite India boundary + islands (Data{Meet}, CC BY 4.0) */}
+          <g filter="url(#landShadow)">
+            <path
+              d={INDIA_MAINLAND_PATH}
+              fill="url(#indiaLandGrad)"
+              stroke="#475569"
+              strokeOpacity="0.62"
+              strokeWidth="0.95"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+            {INDIA_ISLAND_PATHS.map((d, i) => (
+              <path
+                key={`isl-${i}`}
+                d={d}
+                fill="url(#indiaLandGrad)"
+                stroke="#475569"
+                strokeOpacity="0.62"
+                strokeWidth="0.85"
+                strokeLinejoin="round"
+              />
+            ))}
+            {INDIA_LAKSHADWEEP_DOTS.map(([lx, ly], i) => (
+              <circle
+                key={`lk-${i}`}
+                cx={lx}
+                cy={ly}
+                r="1"
+                fill="#FFFFFF"
+                stroke="#475569"
+                strokeOpacity="0.6"
+                strokeWidth="0.7"
+              />
+            ))}
+          </g>
 
           {/* Relay network arcs from Nagpur hub */}
           {pins.map(p => {
