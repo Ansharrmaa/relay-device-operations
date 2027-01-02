@@ -363,6 +363,11 @@ function SessionGate() {
 
   useEffect(() => {
     function expired() {
+      try {
+        for (const k of Object.keys(window.sessionStorage)) {
+          if (k.startsWith('relay.snap.')) window.sessionStorage.removeItem(k)
+        }
+      } catch {}
       setSession(undefined)
       setMessage('Your session ended. Please sign in again.')
       refresh(true)
@@ -379,6 +384,11 @@ function SessionGate() {
         logout={async () => {
           try {
             await request('/auth/logout', {})
+            try {
+              for (const k of Object.keys(window.sessionStorage)) {
+                if (k.startsWith('relay.snap.')) window.sessionStorage.removeItem(k)
+              }
+            } catch {}
             setSession(undefined)
             setMessage('')
             await refresh()
@@ -597,8 +607,15 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
   const systemItems: PageName[] = isStrictAdmin ? ['Rules', 'Health', 'Admin'] : ['Rules', 'Health']
   const allNavItems = [...monitoringItems, ...systemItems]
 
+  const snapKey = `relay.snap.${session.username || 'demo'}`
   const initialRoute = useRef(parseRouteFromLocation(isStrictAdmin))
-  const [data, update] = useState<OverviewSnapshot>()
+  const [data, update] = useState<OverviewSnapshot | undefined>(() => {
+    try {
+      const raw = window.sessionStorage.getItem(snapKey)
+      return raw ? (JSON.parse(raw) as OverviewSnapshot) : undefined
+    } catch { return undefined }
+  })
+  const [loadFailed, setLoadFailed] = useState(false)
   const [page, go] = useState<PageName>(initialRoute.current.page)
   const [device, select] = useState(initialRoute.current.device)
   const [issue, inspect] = useState<number | undefined>(initialRoute.current.issue)
@@ -704,9 +721,11 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
         }
       }
       seenOpenIds.current = nextOpenIds
+      try { window.sessionStorage.setItem(snapKey, JSON.stringify(snapshot)) } catch {}
+      setLoadFailed(false)
       update(snapshot); online(true); setSseUp(connected.current)
     } catch {
-      if (n === seq.current) { online(false); setSseUp(false) }
+      if (n === seq.current) { setLoadFailed(true); online(false); setSseUp(false) }
     } finally {
       loadInFlight.current = false
       if (loadQueued.current && !pausedRef.current) {
@@ -905,8 +924,12 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
 
   function openDevice(id: string) { select(id); navigate('Devices') }
 
-  const connText = !live ? 'Reconnecting · read only' : sseUp ? '● Connected' : '● Connected · polling'
-  const connTone = !live ? 'amber' : 'green'
+  const connText = loadFailed
+    ? 'Reconnecting · read only'
+    : !live
+      ? 'Syncing…'
+      : sseUp ? '● Connected' : '● Connected · polling'
+  const connTone = loadFailed ? 'amber' : !live ? 'teal' : 'green'
   const displayName = session.enabled ? (session.username || 'User') : 'Demo'
   const avatarChar = displayName.charAt(0).toUpperCase()
 
@@ -1140,7 +1163,7 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
             </div>
           )}
 
-          {!live && <StaleBanner hasData={!!data} onRetry={() => load(true)} />}
+          {loadFailed && <StaleBanner hasData={!!data} onRetry={() => load(true)} />}
           {error && <ErrorBanner message={error} />}
           {history && live && historyError && <ErrorBanner message={`Could not refresh the list. ${historyError}`} />}
           {history && live && detailError && (
