@@ -2,6 +2,8 @@
 
 An operator monitors three simulated devices, defines rules and investigates incidents. Acknowledge means someone has taken responsibility. After checking the equipment, record the repair and resolve the incident. The software tracks that work. It does not repair the hardware.
 
+> **Note:** Devices appear **Offline** on the deployed URL when no external simulator is streaming — this is expected by design because the device simulator runs separately ([simulator/Simulator.java](simulator/Simulator.java)).
+
 | Component | Location | Role |
 | --- | --- | --- |
 | Dashboard | [frontend](frontend/) | React 18, TypeScript, Tailwind CSS v4, live SSE + HTTP fallback, `Ctrl+K` quick jump, deep links, bulk actions, CSV/JSON export, analytics (MTTA/MTTR), and per-device sparklines |
