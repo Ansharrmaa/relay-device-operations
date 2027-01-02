@@ -319,7 +319,7 @@ Automate rule boundaries and timeouts as unit tests. Use database integration te
 
 ## 11  Demonstration and final handoff
 
-### Five minute interview walkthrough
+### Five minute product walkthrough
 
 1. Show three devices and send a normal reading. Explain capture time and receipt time.
 2. Create an above 80°C rule. Send 95°C, retry the same ID, then send a new 96°C reading. Show one incident with two matching events.

@@ -153,5 +153,4 @@ Full integration, replay, recovery, and browser tests write fixture rows, so poi
 - [Free cloud deployment guide (TiDB + Render + Vercel)](docs/11-Free-Deploy.md)
 - [Docker Compose notes](docs/10-Docker.md)
 - [API design](docs/04-API-Design.md) & [Database design](docs/03-Database-Design.md)
-- [Walkthrough / interview notes](docs/09-Interview.md)
 - [High-level design baseline](docs/01-High-Level-Design.md)
