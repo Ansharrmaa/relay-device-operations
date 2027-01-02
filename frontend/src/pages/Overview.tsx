@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { ConnectivityState, DeviceRow, IncidentRow, OverviewSnapshot } from '../types'
 import { deviceStatus, formatAge, formatTime, formatValue } from '../api'
 import {
+  BatteryBar,
   Card,
+  DonutChart,
   EmptyState,
   FilterChip,
   KpiCard,
@@ -13,6 +15,7 @@ import {
   statusToneForDelivery,
   statusToneForIncident
 } from '../components/ui'
+import { FleetMap } from '../components/FleetMap'
 
 interface OverviewProps {
   data: OverviewSnapshot
@@ -57,8 +60,16 @@ export function OverviewPage({
   const [sortKey, setSortKey] = useState<SortKey>('site')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
   const [clockTick, setClockTick] = useState(0)
+  const [peekDeviceId, setPeekDeviceId] = useState<string | null>(null)
   const prevEventIds = useRef<Set<string>>(new Set())
   const [freshEventIds, setFreshEventIds] = useState<Set<string>>(new Set())
+
+  useEffect(() => {
+    if (!peekDeviceId) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setPeekDeviceId(null) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [peekDeviceId])
 
   // Lightweight 1s live elapsed-time ticker for "Seen Xs ago"
   useEffect(() => {
@@ -285,79 +296,111 @@ export function OverviewPage({
         />
       </section>
 
-      {/* 3. Structured Fleet Health + Rules Summary + Simulator Actions */}
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display text-sm font-semibold text-slate-900">Fleet connectivity</h3>
-            <span className="text-xs text-slate-500 tabular-nums">{data.devices.length} total</span>
-          </div>
-          <div className="flex h-3 w-full overflow-hidden rounded-full bg-slate-100" role="img" aria-label={`Online ${onlinePct}%, Offline ${offlinePct}%, Never seen ${neverPct}%`}>
-            {onlinePct > 0 && <div className="bg-[#16A34A] progress-animated transition-all duration-500" style={{ width: `${onlinePct}%` }} />}
-            {offlinePct > 0 && <div className="bg-[#DC2626] progress-animated transition-all duration-500" style={{ width: `${offlinePct}%` }} />}
-            {neverPct > 0 && <div className="bg-[#94A3B8] transition-all duration-500" style={{ width: `${neverPct}%` }} />}
-          </div>
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 tabular-nums">
-            <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#16A34A]" />Online {counts.online}</span>
-            <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#DC2626]" />Offline {counts.offline}</span>
-            <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#94A3B8]" />Never seen {counts.neverSeen}</span>
-          </div>
-        </Card>
+      {/* 3. Structured Fleet Health Donut + Rules + Worker + Interactive India Map */}
+      <div className="grid gap-4 lg:grid-cols-12">
+        <div className="lg:col-span-7 grid gap-4 sm:grid-cols-2">
+          <Card className="p-4 sm:col-span-2 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-4 min-w-0">
+              <DonutChart
+                size={84}
+                centerValue={`${onlinePct}%`}
+                centerLabel="online"
+                segments={[
+                  { value: counts.online, color: '#16A34A', label: 'Online' },
+                  { value: counts.offline, color: '#DC2626', label: 'Offline' },
+                  { value: counts.neverSeen, color: '#94A3B8', label: 'Never seen' }
+                ]}
+              />
+              <div className="space-y-1.5 min-w-0">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-slate-900">Fleet connectivity</h3>
+                  <p className="text-xs text-slate-500 tabular-nums">{data.devices.length} registered sites reporting</p>
+                </div>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600 tabular-nums">
+                  <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#16A34A]" />Online {counts.online}</span>
+                  <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#DC2626]" />Offline {counts.offline}</span>
+                  <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#94A3B8]" />Never seen {counts.neverSeen}</span>
+                </div>
+              </div>
+            </div>
+            <div className="flex h-2.5 w-full sm:w-36 shrink-0 overflow-hidden rounded-full bg-slate-100" role="img" aria-label={`Online ${onlinePct}%, Offline ${offlinePct}%, Never seen ${neverPct}%`}>
+              {onlinePct > 0 && <div className="bg-[#16A34A] progress-animated transition-all duration-500" style={{ width: `${onlinePct}%` }} />}
+              {offlinePct > 0 && <div className="bg-[#DC2626] progress-animated transition-all duration-500" style={{ width: `${offlinePct}%` }} />}
+              {neverPct > 0 && <div className="bg-[#94A3B8] transition-all duration-500" style={{ width: `${neverPct}%` }} />}
+            </div>
+          </Card>
 
-        <Card className="p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display text-sm font-semibold text-slate-900">Active rules</h3>
-            <div className="flex items-center gap-2">
-              {admin && (
-                <button type="button" className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer" disabled={!live || busy} onClick={onQuickNewRule}>
-                  + New
+          <Card className="p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-semibold text-slate-900">Active rules</h3>
+              <div className="flex items-center gap-2">
+                {admin && (
+                  <button type="button" className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer" disabled={!live || busy} onClick={onQuickNewRule}>
+                    + New
+                  </button>
+                )}
+                <button type="button" className="text-xs font-semibold text-slate-500 hover:text-slate-900 cursor-pointer" onClick={() => onGoToPage('Rules')}>
+                  Manage →
                 </button>
-              )}
-              <button type="button" className="text-xs font-semibold text-slate-500 hover:text-slate-900 cursor-pointer" onClick={() => onGoToPage('Rules')}>
-                Manage →
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+              <div className="card-subtle rounded-lg py-2 px-1">
+                <p className="font-display text-lg font-semibold text-slate-900">{ruleBreakdown.threshold}</p>
+                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Threshold</p>
+              </div>
+              <div className="card-subtle rounded-lg py-2 px-1">
+                <p className="font-display text-lg font-semibold text-slate-900">{ruleBreakdown.smoke}</p>
+                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Smoke</p>
+              </div>
+              <div className="card-subtle rounded-lg py-2 px-1">
+                <p className="font-display text-lg font-semibold text-slate-900">{ruleBreakdown.inactivity}</p>
+                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Inactivity</p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-500">{ruleBreakdown.enabled} enabled of {ruleBreakdown.total} configured rules</p>
+          </Card>
+
+          <Card className="p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-semibold text-slate-900">Worker &amp; queue</h3>
+              <button type="button" className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer" onClick={() => onGoToPage('Health')}>
+                Diagnostics →
               </button>
             </div>
-          </div>
-          <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
-            <div className="card-subtle rounded-lg py-2 px-1">
-              <p className="font-display text-lg font-semibold text-slate-900">{ruleBreakdown.threshold}</p>
-              <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Threshold</p>
+            <SignalWave active={data.health.workerEnabled !== false} />
+            <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+              <div className="card-subtle rounded-lg p-2">
+                <span className="text-slate-500 block">Worker</span>
+                <b className={data.health.workerEnabled === false ? 'text-[#B45309]' : 'text-[#15803D]'}>
+                  {data.health.workerEnabled === false ? 'Paused' : 'Active'}
+                </b>
+              </div>
+              <div className="card-subtle rounded-lg p-2">
+                <span className="text-slate-500 block">Heartbeat age</span>
+                <b className="text-slate-900">{formatAge(data.health.lastRunAgeMs)}</b>
+              </div>
             </div>
-            <div className="card-subtle rounded-lg py-2 px-1">
-              <p className="font-display text-lg font-semibold text-slate-900">{ruleBreakdown.smoke}</p>
-              <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Smoke</p>
-            </div>
-            <div className="card-subtle rounded-lg py-2 px-1">
-              <p className="font-display text-lg font-semibold text-slate-900">{ruleBreakdown.inactivity}</p>
-              <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Inactivity</p>
-            </div>
-          </div>
-          <p className="text-xs text-slate-500">{ruleBreakdown.enabled} enabled of {ruleBreakdown.total} configured rules</p>
-        </Card>
+            <p className="text-xs text-slate-500 tabular-nums">
+              {data.health.notificationsPending ?? 0} pending · {data.health.notificationsFailed ?? 0} failed notifications
+            </p>
+          </Card>
+        </div>
 
-        <Card className="p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display text-sm font-semibold text-slate-900">Worker & queue</h3>
-            <button type="button" className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer" onClick={() => onGoToPage('Health')}>
-              Diagnostics →
-            </button>
-          </div>
-          <SignalWave active={data.health.workerEnabled !== false} />
-          <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
-            <div className="card-subtle rounded-lg p-2">
-              <span className="text-slate-500 block">Worker</span>
-              <b className={data.health.workerEnabled === false ? 'text-[#B45309]' : 'text-[#15803D]'}>
-                {data.health.workerEnabled === false ? 'Paused' : 'Active'}
-              </b>
+        <Card className="lg:col-span-5 p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <div>
+              <h3 className="font-display text-sm font-semibold text-slate-900">Regional fleet map</h3>
+              <p className="text-[11px] text-slate-500">Hover any site for live readings · click for quick peek</p>
             </div>
-            <div className="card-subtle rounded-lg p-2">
-              <span className="text-slate-500 block">Heartbeat age</span>
-              <b className="text-slate-900">{formatAge(data.health.lastRunAgeMs)}</b>
-            </div>
+            <StatusPill label={`${data.devices.length} sites`} tone="teal" dot={false} className="!text-[10px]" />
           </div>
-          <p className="text-xs text-slate-500 tabular-nums">
-            {data.health.notificationsPending ?? 0} pending · {data.health.notificationsFailed ?? 0} failed notifications
-          </p>
+          <FleetMap
+            devices={data.devices}
+            now={data.now}
+            openByDevice={openByDevice}
+            onSelectDevice={dev => setPeekDeviceId(dev.id)}
+          />
         </Card>
       </div>
 
@@ -422,7 +465,7 @@ export function OverviewPage({
                     return (
                       <tr key={d.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="px-5 py-3.5 align-middle">
-                          <button type="button" onClick={() => onOpenDevice(d.id)} className="text-left group cursor-pointer">
+                          <button type="button" onClick={() => setPeekDeviceId(d.id)} className="text-left group cursor-pointer" title="Click for quick peek">
                             <span className="font-display text-sm font-semibold text-slate-900 group-hover:text-[#0F766E]">{d.site}</span>
                             <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-600">{d.id}</span>
                           </button>
@@ -435,7 +478,7 @@ export function OverviewPage({
                         <td className="px-4 py-3.5 align-middle">
                           <Sparkline values={sparkByDevice.get(d.id) || []} tone={activeCount > 0 ? 'red' : 'teal'} />
                         </td>
-                        <td className="px-4 py-3.5 align-middle tabular-nums text-sm text-slate-700">{formatValue('battery', d.battery)}</td>
+                        <td className="px-4 py-3.5 align-middle"><BatteryBar value={d.battery} /></td>
                         <td className="px-4 py-3.5 align-middle">
                           {d.smoke == null ? <span className="text-sm text-slate-400">—</span> : Number(d.smoke) > 0 ? <StatusPill label="Smoke" tone="red" pulse /> : <StatusPill label="Clear" tone="green" />}
                         </td>
@@ -587,6 +630,92 @@ export function OverviewPage({
           )}
         </Card>
       </div>
+
+      {/* Device Quick-Peek slide-over drawer */}
+      {(() => {
+        const peekDev = peekDeviceId ? data.devices.find(d => d.id === peekDeviceId) : null
+        if (!peekDev) return null
+        const pStatus = deviceStatus(peekDev, data.now)
+        const pIncidents = activeIncidents.filter(i => i.device === peekDev.id)
+        const pSpark = sparkByDevice.get(peekDev.id) || []
+        return (
+          <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={`Quick peek ${peekDev.site}`}>
+            <div className="fixed inset-0 bg-slate-900/30 backdrop-blur-[2px]" onClick={() => setPeekDeviceId(null)} aria-hidden="true" />
+            <aside className="drawer-enter relative z-10 flex w-full max-w-md flex-col bg-white shadow-2xl border-l border-[#E2E8F0]">
+              <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] px-5 py-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="font-display text-lg font-semibold text-slate-900">{peekDev.site}</h3>
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-600">{peekDev.id}</span>
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <StatusPill label={pStatus} tone={statusToneForConnectivity(pStatus)} pulse={pStatus === 'Offline'} />
+                    <span className="text-xs text-slate-500 tabular-nums">
+                      {peekDev.contact ? `Seen ${formatAge(Math.max(0, liveNow - peekDev.contact))} ago` : 'Awaiting heartbeat'}
+                    </span>
+                  </div>
+                </div>
+                <button type="button" className="btn-secondary !min-h-[32px] !px-2.5 !text-xs" onClick={() => setPeekDeviceId(null)}>Close</button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-5 space-y-5">
+                <div className="grid grid-cols-3 gap-2.5 text-xs tabular-nums">
+                  <div className="card-subtle rounded-xl p-3">
+                    <span className="text-slate-500 block">Temperature</span>
+                    <b className="mt-1 block font-display text-base text-slate-900">{formatValue('temperature', peekDev.temperature)}</b>
+                  </div>
+                  <div className="card-subtle rounded-xl p-3">
+                    <span className="text-slate-500 block">Battery</span>
+                    <div className="mt-1.5"><BatteryBar value={peekDev.battery} /></div>
+                  </div>
+                  <div className="card-subtle rounded-xl p-3">
+                    <span className="text-slate-500 block">Smoke</span>
+                    <div className="mt-1.5">
+                      {peekDev.smoke == null ? <b className="text-slate-400">—</b> : Number(peekDev.smoke) > 0 ? <StatusPill label="Smoke" tone="red" className="!px-1.5 !py-0 !text-[10px]" /> : <StatusPill label="Clear" tone="green" className="!px-1.5 !py-0 !text-[10px]" />}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="card-subtle rounded-xl p-4 space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Recent temperature trend</p>
+                  {pSpark.length >= 2 ? (
+                    <Sparkline values={pSpark} tone={pIncidents.length > 0 ? 'red' : 'teal'} width={340} height={64} />
+                  ) : (
+                    <p className="text-xs text-slate-500">Not enough temperature readings yet.</p>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Active incidents ({pIncidents.length})</p>
+                  {pIncidents.length === 0 ? (
+                    <p className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2.5 text-xs text-[#166534]">No active incidents on this device.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {pIncidents.map(inc => (
+                        <li key={inc.id} className="card-subtle rounded-xl p-3 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 truncate">#{inc.id} · {inc.name}</p>
+                            <StatusPill label={inc.state} tone={statusToneForIncident(inc.state)} dot={false} className="!mt-1 !py-0 !text-[10px]" />
+                          </div>
+                          <button type="button" className="btn-secondary !min-h-[30px] !px-2.5 !text-xs shrink-0" onClick={() => { setPeekDeviceId(null); onInspectIncident(inc) }}>
+                            Inspect
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+
+              <div className="border-t border-[#E2E8F0] p-4 flex gap-2">
+                <button type="button" className="btn-primary flex-1" onClick={() => { setPeekDeviceId(null); onOpenDevice(peekDev.id) }}>
+                  Open full device page →
+                </button>
+              </div>
+            </aside>
+          </div>
+        )
+      })()}
     </div>
   )
 }

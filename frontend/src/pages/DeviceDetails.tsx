@@ -7,7 +7,7 @@ import {
   EmptyState,
   ErrorBanner,
   FilterChip,
-  KpiCard,
+  RadialGauge,
   StatusPill,
   statusToneForConnectivity,
   statusToneForDelivery,
@@ -104,14 +104,33 @@ function TemperatureChart({
         )}
       </div>
 
-      <div className="card-subtle rounded-xl p-2 sm:p-3 overflow-x-auto">
+      <div className="relative card-subtle rounded-xl p-2 sm:p-3 overflow-x-auto">
         <svg viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[300px] h-auto block" role="img" aria-label={`Temperature chart with ${series.length} readings`}>
           <defs>
             <linearGradient id="tempLightArea" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#0F766E" stopOpacity="0.16" />
+              <stop offset="0%" stopColor="#0F766E" stopOpacity="0.22" />
               <stop offset="100%" stopColor="#0F766E" stopOpacity="0" />
             </linearGradient>
+            <linearGradient id="tempLineGrad" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#0F766E" />
+              <stop offset="70%" stopColor="#0F766E" />
+              <stop offset="100%" stopColor={values.some(isViolation) ? '#DC2626' : '#0F766E'} />
+            </linearGradient>
+            <pattern id="dangerHatch" width="8" height="8" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+              <line x1="0" y1="0" x2="0" y2="8" stroke="#DC2626" strokeWidth="1.5" opacity="0.14" />
+            </pattern>
           </defs>
+
+          {/* Soft red danger zone shading beyond threshold */}
+          {threshold != null && (
+            <rect
+              x={PAD_L}
+              y={cmp === 'GT' ? PAD_T : yAt(threshold)}
+              width={innerW}
+              height={Math.max(0, cmp === 'GT' ? yAt(threshold) - PAD_T : PAD_T + innerH - yAt(threshold))}
+              fill="url(#dangerHatch)"
+            />
+          )}
 
           {gridTicks.map(tick => {
             const y = yAt(tick)
@@ -128,7 +147,7 @@ function TemperatureChart({
           )}
 
           {areaPath && <path d={areaPath} fill="url(#tempLightArea)" className="chart-area-fade" />}
-          {series.length > 1 && <path key={series.map(s => s.id).join(',')} d={linePath} fill="none" stroke="#0F766E" strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" className="chart-draw" />}
+          {series.length > 1 && <path key={series.map(s => s.id).join(',')} d={linePath} fill="none" stroke="url(#tempLineGrad)" strokeWidth="2.4" strokeLinejoin="round" strokeLinecap="round" className="chart-draw" />}
 
           {/* Vertical hover crosshair */}
           {activeIdx != null && (
@@ -188,6 +207,26 @@ function TemperatureChart({
           {series.length > 2 && <text x={W / 2} y={H - 10} textAnchor="middle" fill="#64748B" fontSize="11" className="tabular-nums">{formatTime(series[Math.floor(series.length / 2)].captured)}</text>}
           {series.length > 1 && <text x={W - PAD_R} y={H - 10} textAnchor="end" fill="#64748B" fontSize="11" className="tabular-nums">{formatTime(series[series.length - 1].captured)}</text>}
         </svg>
+
+        {/* Floating glass hover tooltip */}
+        {activePoint && activeIdx != null && (
+          <div
+            className="chart-tooltip pointer-events-none absolute z-20 hidden sm:block w-52 rounded-xl px-3 py-2 text-xs tabular-nums"
+            style={{
+              left: `${Math.max(4, Math.min(68, (xAt(activeIdx) / W) * 100 - 12))}%`,
+              top: '10px'
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <b className={`font-display text-sm ${isViolation(Number(activePoint.reading)) ? 'text-[#B91C1C]' : 'text-[#0F766E]'}`}>
+                {formatValue('temperature', activePoint.reading)}
+              </b>
+              {activePoint.replay && <StatusPill label="Replay" tone="amber" dot={false} className="!py-0 !text-[9px]" />}
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-600">{formatDateTime(activePoint.captured)}</p>
+            <p className="mt-0.5 text-[10px] text-slate-500 truncate">{activePoint.reason || activePoint.status}</p>
+          </div>
+        )}
       </div>
 
       <figcaption className="min-h-[18px] text-xs text-slate-600 tabular-nums">
@@ -293,18 +332,36 @@ export function DeviceDetailsPage({
       {activeDevice && (
         <div className="space-y-5 min-w-0">
           <section aria-label={`Latest readings for ${activeDevice.id}`} className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <KpiCard
-              label="Temperature"
-              value={formatValue('temperature', activeDevice.temperature)}
-              sublabel={activeDevice.temperatureAt ? `Captured ${formatTime(activeDevice.temperatureAt)}` : 'No reading yet'}
-              accentDot="teal"
-            />
-            <KpiCard
-              label="Battery"
-              value={formatValue('battery', activeDevice.battery)}
-              sublabel={activeDevice.batteryAt ? `Captured ${formatTime(activeDevice.batteryAt)}` : 'No reading yet'}
-              accentDot="neutral"
-            />
+            <article className="card card-hover rounded-xl p-4 flex items-center justify-between gap-2 min-w-0">
+              <div className="min-w-0">
+                <span className="text-xs font-medium text-slate-600 block">Temperature</span>
+                <p className="mt-1.5 font-display text-2xl font-semibold text-slate-900 tabular-nums">
+                  {formatValue('temperature', activeDevice.temperature)}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500 truncate tabular-nums">{activeDevice.temperatureAt ? `Captured ${formatTime(activeDevice.temperatureAt)}` : 'No reading yet'}</p>
+              </div>
+              {activeDevice.temperature != null && (
+                <RadialGauge
+                  percent={Math.min(100, (Number(activeDevice.temperature) / Math.max(100, Number(thresholdRule?.threshold ?? 100))) * 100)}
+                  tone={thresholdRule && (thresholdRule.comparison === 'GT' ? Number(activeDevice.temperature) > Number(thresholdRule.threshold) : Number(activeDevice.temperature) < Number(thresholdRule.threshold)) ? 'red' : 'teal'}
+                />
+              )}
+            </article>
+            <article className="card card-hover rounded-xl p-4 flex items-center justify-between gap-2 min-w-0">
+              <div className="min-w-0">
+                <span className="text-xs font-medium text-slate-600 block">Battery</span>
+                <p className="mt-1.5 font-display text-2xl font-semibold text-slate-900 tabular-nums">
+                  {formatValue('battery', activeDevice.battery)}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500 truncate tabular-nums">{activeDevice.batteryAt ? `Captured ${formatTime(activeDevice.batteryAt)}` : 'No reading yet'}</p>
+              </div>
+              {activeDevice.battery != null && (
+                <RadialGauge
+                  percent={Number(activeDevice.battery)}
+                  tone={Number(activeDevice.battery) < 25 ? 'red' : Number(activeDevice.battery) < 50 ? 'amber' : 'green'}
+                />
+              )}
+            </article>
             <article className="card rounded-xl p-4 flex flex-col justify-between min-w-0">
               <span className="text-xs font-medium text-slate-600">Smoke sensor</span>
               <div className="mt-2">

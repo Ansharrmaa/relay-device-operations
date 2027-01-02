@@ -30,7 +30,11 @@
     margin: 0;
     min-height: 100vh;
     overflow-x: hidden;
-    background: #F4F7FA;
+    background:
+      radial-gradient(900px 420px at 14% -8%, rgba(20, 184, 166, 0.11), transparent 62%),
+      radial-gradient(760px 360px at 88% -6%, rgba(56, 189, 248, 0.09), transparent 60%),
+      #F4F7FA;
+    background-attachment: fixed;
     color: #0F172A;
   }
 
@@ -52,23 +56,26 @@
   }
 }
 
-/* Crisp light enterprise surfaces */
+/* Crisp layered light enterprise surfaces */
 .card {
   background: #FFFFFF;
-  border: 1px solid #E2E8F0;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.03);
+  border: 1px solid rgba(226, 232, 240, 0.95);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 4px 12px -2px rgba(15, 23, 42, 0.035);
 }
 
 .card-subtle {
-  background: #F8FAFC;
+  background: linear-gradient(180deg, #F8FAFC 0%, #F4F7FA 100%);
   border: 1px solid #E2E8F0;
 }
 
 .panel-header {
-  background: rgba(255, 255, 255, 0.92);
-  border-bottom: 1px solid #E2E8F0;
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  background: rgba(255, 255, 255, 0.86);
+  border-bottom: 1px solid rgba(226, 232, 240, 0.9);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -78,8 +85,9 @@
 }
 
 .sidebar-surface {
-  background: #FFFFFF;
-  border-right: 1px solid #E2E8F0;
+  background: linear-gradient(180deg, #FFFFFF 0%, #FBFCFE 100%);
+  border-right: 1px solid rgba(226, 232, 240, 0.95);
+  box-shadow: 1px 0 12px rgba(15, 23, 42, 0.025);
 }
 
 /* Form controls & buttons inside components layer so Tailwind utilities (hidden, lg:hidden, etc.) always win */
@@ -199,23 +207,74 @@
 }
 }
 
-/* Status alert strips */
+/* Status alert strips with crisp left accent bar */
 .alert-critical {
-  background: #FEF2F2;
+  background: linear-gradient(135deg, #FEF2F2 0%, #FFF7F7 100%);
   border: 1px solid #FECACA;
+  border-left: 4px solid #DC2626;
   color: #991B1B;
+  box-shadow: 0 4px 14px -4px rgba(220, 38, 38, 0.12);
 }
 
 .alert-warning {
-  background: #FFFBEB;
+  background: linear-gradient(135deg, #FFFBEB 0%, #FFFDF5 100%);
   border: 1px solid #FDE68A;
+  border-left: 4px solid #D97706;
   color: #92400E;
+  box-shadow: 0 4px 14px -4px rgba(217, 119, 6, 0.10);
 }
 
 .alert-healthy {
-  background: #F0FDF4;
+  background: linear-gradient(135deg, #F0FDF4 0%, #F7FEFA 100%);
   border: 1px solid #BBF7D0;
+  border-left: 4px solid #16A34A;
   color: #166534;
+  box-shadow: 0 4px 14px -4px rgba(22, 163, 74, 0.10);
+}
+
+/* Shimmer loading skeleton */
+@keyframes shimmerWave {
+  0% { background-position: -220% 0; }
+  100% { background-position: 220% 0; }
+}
+
+.shimmer {
+  background: linear-gradient(90deg, #F1F5F9 25%, #E2E8F0 50%, #F1F5F9 75%);
+  background-size: 200% 100%;
+  animation: shimmerWave 1.5s ease-in-out infinite;
+}
+
+/* Login hero matrix & animated signal arcs */
+.login-hero-bg {
+  background:
+    radial-gradient(640px 420px at 20% 15%, rgba(45, 212, 191, 0.25), transparent 65%),
+    radial-gradient(520px 380px at 85% 85%, rgba(56, 189, 248, 0.18), transparent 65%),
+    linear-gradient(155deg, #0D5F59 0%, #0F766E 48%, #0B4F4A 100%);
+}
+
+.login-hero-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+@keyframes signalArc {
+  to { stroke-dashoffset: -36; }
+}
+
+.signal-arc {
+  stroke-dasharray: 6 6;
+  animation: signalArc 2.2s linear infinite;
+}
+
+/* Smooth glass chart tooltip */
+.chart-tooltip {
+  background: rgba(255, 255, 255, 0.94);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border: 1px solid #CBD5E1;
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.14), 0 4px 10px -2px rgba(15, 23, 42, 0.06);
 }
 
 /* Live update highlight (no layout shift) */

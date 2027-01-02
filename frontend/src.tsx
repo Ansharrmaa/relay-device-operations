@@ -349,6 +349,7 @@ function SessionGate() {
   const [session, setSession] = useState<Session>()
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
+  const [showPw, setShowPw] = useState(false)
 
   async function refresh(preserveMessage = false) {
     try {
@@ -392,24 +393,44 @@ function SessionGate() {
 
   return (
     <div className="min-h-screen grid lg:grid-cols-2 bg-[#F4F7FA]">
-      {/* Left enterprise overview panel (desktop) */}
-      <div className="hidden lg:flex flex-col justify-between bg-[#0F766E] p-12 text-white">
-        <div className="flex items-center gap-3">
-          <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-white/15 border border-white/25 font-display font-bold text-lg" aria-hidden="true">◈</span>
-          <span className="font-display text-base font-bold tracking-[0.22em]">RELAY</span>
+      {/* Left animated enterprise hero panel (desktop) */}
+      <div className="login-hero-bg hidden lg:flex relative overflow-hidden flex-col justify-between p-12 text-white">
+        <div className="login-hero-grid pointer-events-none absolute inset-0" aria-hidden="true" />
+        <div className="relative z-10 flex items-center gap-3">
+          <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-white/15 border border-white/25 font-display font-bold text-lg shadow-sm" aria-hidden="true">◈</span>
+          <div>
+            <span className="font-display text-base font-bold tracking-[0.24em] block">RELAY</span>
+            <span className="text-[11px] text-teal-100/80">Real-Time Operations Console</span>
+          </div>
         </div>
-        <div className="space-y-4 max-w-md">
-          <h2 className="font-display text-3xl font-semibold leading-tight">Real-time fleet monitoring, rules, and incident response.</h2>
-          <p className="text-sm text-teal-50/90 leading-relaxed">
-            Built for distributed device operations with durable MySQL ingestion, idempotent retries, role-based access control, and full decision traceability.
-          </p>
-          <ul className="space-y-2 pt-2 text-xs text-teal-50/90">
-            <li>✓ Fair per-device processing &amp; overload protection</li>
-            <li>✓ Versioned threshold, smoke &amp; inactivity alerting</li>
-            <li>✓ Auditable operator acknowledge, resolve &amp; retry workflows</li>
+
+        {/* Animated brand topology artwork */}
+        <div className="relative z-10 space-y-6 max-w-md">
+          <svg viewBox="0 0 360 150" className="w-full h-auto block opacity-95" aria-hidden="true">
+            <path d="M55,105 Q115,30 180,75" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="1.6" className="signal-arc" />
+            <path d="M180,75 Q245,25 305,65" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="1.6" className="signal-arc" />
+            <path d="M90,32 Q140,42 180,75" fill="none" stroke="rgba(167,243,208,0.55)" strokeWidth="1.5" className="signal-arc" />
+            <path d="M180,75 Q225,120 278,118" fill="none" stroke="rgba(255,255,255,0.4)" strokeWidth="1.5" className="signal-arc" />
+            <circle cx="180" cy="75" r="24" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.35)" strokeWidth="1.2" className="breach-halo" />
+            <circle cx="180" cy="75" r="10" fill="#FFFFFF" />
+            <circle cx="55" cy="105" r="6" fill="#5EEAD4" stroke="#FFFFFF" strokeWidth="1.5" />
+            <circle cx="90" cy="32" r="5.5" fill="#A7F3D0" stroke="#FFFFFF" strokeWidth="1.5" />
+            <circle cx="305" cy="65" r="6" fill="#5EEAD4" stroke="#FFFFFF" strokeWidth="1.5" />
+            <circle cx="278" cy="118" r="5" fill="#FDE68A" stroke="#FFFFFF" strokeWidth="1.5" />
+          </svg>
+          <div className="space-y-3">
+            <h2 className="font-display text-3xl font-semibold leading-tight tracking-tight">Real-time fleet monitoring, rules, and incident response.</h2>
+            <p className="text-sm text-teal-50/90 leading-relaxed">
+              Built for distributed device operations with durable ingestion, idempotent retries, role-based access control, and full decision traceability.
+            </p>
+          </div>
+          <ul className="space-y-2 pt-1 text-xs text-teal-50/90">
+            <li className="flex items-center gap-2"><span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-white/15 text-[10px]">✓</span>Fair per-device processing &amp; overload protection</li>
+            <li className="flex items-center gap-2"><span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-white/15 text-[10px]">✓</span>Versioned threshold, smoke &amp; inactivity alerting</li>
+            <li className="flex items-center gap-2"><span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-white/15 text-[10px]">✓</span>Auditable acknowledge, resolve &amp; bulk workflows</li>
           </ul>
         </div>
-        <p className="text-xs text-teal-100/75">Appscrip Forward Deployed Engineer · Operations Console</p>
+        <p className="relative z-10 text-xs text-teal-100/75">Appscrip Forward Deployed Engineer · Operations Console</p>
       </div>
 
       {/* Right clean login card */}
@@ -473,7 +494,17 @@ function SessionGate() {
               </label>
               <label className="grid gap-1.5 text-xs font-semibold text-slate-700">
                 Password
-                <input className="relay-input" name="password" type="password" autoComplete="current-password" required />
+                <div className="relative">
+                  <input className="relay-input pr-12" name="password" type={showPw ? 'text' : 'password'} autoComplete="current-password" required />
+                  <button
+                    type="button"
+                    onClick={() => setShowPw(v => !v)}
+                    aria-label={showPw ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded px-1.5 py-0.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+                  >
+                    {showPw ? 'Hide' : 'Show'}
+                  </button>
+                </div>
               </label>
               <button type="submit" className="btn-primary w-full" disabled={busy}>
                 {busy ? 'Signing in…' : 'Sign in'}
@@ -895,12 +926,13 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
             type="button"
             aria-current={active ? 'page' : undefined}
             onClick={() => navigate(p)}
-            className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+            className={`relative w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150 cursor-pointer ${
               active
-                ? 'bg-[#F0FDFA] text-[#0F766E] font-semibold border border-[#99F6E4]/80'
+                ? 'bg-gradient-to-r from-[#F0FDFA] to-white text-[#0F766E] font-semibold border border-[#99F6E4]/80 shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
             }`}
           >
+            {active && <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-[#0F766E]" aria-hidden="true" />}
             <span className="flex items-center gap-2.5"><NavIcon name={p} />{p}</span>
             {badge && <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums ${badge.cls}`}>{badge.val}</span>}
           </button>

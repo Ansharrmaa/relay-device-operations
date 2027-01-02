@@ -264,6 +264,105 @@ export function FilterChip({
   )
 }
 
+/* Inline battery level progress bar */
+export function BatteryBar({ value }: { value?: number | string | null }) {
+  if (value == null || value === '') return <span className="text-sm text-slate-400">—</span>
+  const pct = Math.max(0, Math.min(100, Number(value)))
+  const barCls = pct < 25 ? 'bg-[#DC2626]' : pct < 50 ? 'bg-[#D97706]' : 'bg-[#16A34A]'
+  const txtCls = pct < 25 ? 'text-[#B91C1C] font-semibold' : pct < 50 ? 'text-[#B45309] font-medium' : 'text-slate-700'
+  return (
+    <div className="inline-flex items-center gap-2 tabular-nums">
+      <div className="h-2 w-12 overflow-hidden rounded-full bg-slate-100 border border-slate-200/70" aria-hidden="true">
+        <div className={`h-full rounded-full transition-all duration-500 ${barCls}`} style={{ width: `${pct}%` }} />
+      </div>
+      <span className={`text-xs ${txtCls}`}>{value}%</span>
+    </div>
+  )
+}
+
+/* Compact circular radial ring gauge for KPI cards */
+export function RadialGauge({
+  percent,
+  tone = 'teal',
+  size = 44
+}: {
+  percent: number
+  tone?: 'teal' | 'green' | 'amber' | 'red'
+  size?: number
+}) {
+  const clamped = Math.max(0, Math.min(100, percent))
+  const r = (size - 8) / 2
+  const c = 2 * Math.PI * r
+  const offset = c - (clamped / 100) * c
+  const stroke = tone === 'red' ? '#DC2626' : tone === 'amber' ? '#D97706' : tone === 'green' ? '#16A34A' : '#0F766E'
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="shrink-0 -rotate-90" aria-hidden="true">
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#E2E8F0" strokeWidth="4.5" />
+      <circle
+        cx={size / 2}
+        cy={size / 2}
+        r={r}
+        fill="none"
+        stroke={stroke}
+        strokeWidth="4.5"
+        strokeLinecap="round"
+        strokeDasharray={c}
+        strokeDashoffset={offset}
+        style={{ transition: 'stroke-dashoffset 600ms cubic-bezier(0.22, 1, 0.36, 1)' }}
+      />
+    </svg>
+  )
+}
+
+/* Animated SVG donut ring for Fleet Connectivity */
+export function DonutChart({
+  segments,
+  centerValue,
+  centerLabel,
+  size = 76
+}: {
+  segments: { value: number; color: string; label: string }[]
+  centerValue: string
+  centerLabel: string
+  size?: number
+}) {
+  const total = Math.max(1, segments.reduce((acc, s) => acc + s.value, 0))
+  const r = (size - 12) / 2
+  const c = 2 * Math.PI * r
+  let cumulative = 0
+  return (
+    <div className="relative shrink-0" style={{ width: size, height: size }}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90 block" role="img" aria-label={segments.map(s => `${s.label}: ${s.value}`).join(', ')}>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#F1F5F9" strokeWidth="9" />
+        {segments.map(seg => {
+          if (seg.value <= 0) return null
+          const dash = (seg.value / total) * c
+          const offset = -cumulative
+          cumulative += dash
+          return (
+            <circle
+              key={seg.label}
+              cx={size / 2}
+              cy={size / 2}
+              r={r}
+              fill="none"
+              stroke={seg.color}
+              strokeWidth="9"
+              strokeDasharray={`${dash} ${c}`}
+              strokeDashoffset={offset}
+              style={{ transition: 'stroke-dasharray 500ms ease, stroke-dashoffset 500ms ease' }}
+            />
+          )
+        })}
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center leading-none tabular-nums">
+        <b className="font-display text-sm font-bold text-slate-900">{centerValue}</b>
+        <span className="text-[9px] font-semibold uppercase tracking-wide text-slate-400 mt-0.5">{centerLabel}</span>
+      </div>
+    </div>
+  )
+}
+
 export function EmptyState({
   title,
   description,
@@ -275,6 +374,12 @@ export function EmptyState({
 }) {
   return (
     <div className="card-subtle rounded-xl px-5 py-8 text-center">
+      <span className="mx-auto mb-2.5 inline-flex h-10 w-10 items-center justify-center rounded-full bg-white border border-[#E2E8F0] text-[#0F766E] shadow-xs" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M9 12l2 2 4-4" />
+        </svg>
+      </span>
       <p className="font-display text-sm font-semibold text-slate-900">{title}</p>
       {description && <p className="mt-1 text-xs text-slate-600">{description}</p>}
       {action && <div className="mt-4">{action}</div>}
@@ -339,12 +444,12 @@ export function LoadingSkeleton({ rows = 4 }: { rows?: number }) {
     <div className="space-y-4" aria-label="Loading" role="status">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
         {Array.from({ length: 6 }).map((_, i) => (
-          <div key={i} className="card h-24 rounded-xl bg-slate-100/70 animate-pulse" />
+          <div key={i} className="card h-24 rounded-xl shimmer" />
         ))}
       </div>
       <div className="card rounded-xl p-5 space-y-3">
         {Array.from({ length: rows }).map((_, i) => (
-          <div key={i} className="h-10 rounded-lg bg-slate-100 animate-pulse" />
+          <div key={i} className="h-10 rounded-lg shimmer" />
         ))}
       </div>
     </div>
