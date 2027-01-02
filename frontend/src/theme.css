@@ -19,8 +19,8 @@
 
 @layer base {
   html {
-    background-color: #E6EFF4;
-    color: #0F172A;
+    background-color: #F4F5F7;
+    color: #111827;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     color-scheme: light;
@@ -30,14 +30,8 @@
     margin: 0;
     min-height: 100vh;
     overflow-x: hidden;
-    background:
-      radial-gradient(1050px 560px at 8% -4%, rgba(94, 234, 212, 0.42), transparent 60%),
-      radial-gradient(960px 520px at 94% 2%, rgba(147, 197, 253, 0.40), transparent 58%),
-      radial-gradient(820px 520px at 88% 62%, rgba(196, 181, 253, 0.28), transparent 62%),
-      radial-gradient(860px 520px at 14% 94%, rgba(253, 230, 138, 0.30), transparent 62%),
-      linear-gradient(160deg, #E3EEF4 0%, #EBF2F7 48%, #E9EEF6 100%);
-    background-attachment: fixed;
-    color: #0F172A;
+    background-color: #F4F5F7;
+    color: #111827;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -58,75 +52,52 @@
   }
 }
 
-/* Softly shaded translucent pastel enterprise surfaces */
+/* Professional 60-30-10 neutral enterprise surfaces (Datadog / Linear / Stripe light discipline) */
 .card {
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.92) 0%, rgba(242, 248, 253, 0.86) 100%);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  border: 1px solid rgba(195, 215, 229, 0.85);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.92),
-    0 2px 4px rgba(15, 23, 42, 0.045),
-    0 10px 26px -10px rgba(15, 118, 110, 0.11);
+  background: #FFFFFF;
+  border: 1px solid #E3E7EE;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
 }
 
 .card-subtle {
-  background: linear-gradient(160deg, rgba(235, 244, 249, 0.9) 0%, rgba(226, 238, 246, 0.82) 100%);
-  border: 1px solid rgba(186, 208, 224, 0.85);
+  background: #F4F6F9;
+  border: 1px solid #E3E7EE;
 }
 
-/* Soft pastel KPI bento tints */
-.tint-teal {
-  background: linear-gradient(150deg, #F0FDFA 0%, #DCF7F1 100%);
-  border-color: #99E2D4;
-}
-.tint-sky {
-  background: linear-gradient(150deg, #F0F9FF 0%, #DFEFFD 100%);
-  border-color: #B6D8F6;
-}
-.tint-green {
-  background: linear-gradient(150deg, #F0FDF4 0%, #DCF7E5 100%);
-  border-color: #A7E3BC;
+/* Semantic KPI highlights — ONLY used when a metric is actively abnormal (Mute the Healthy, Highlight the Sick) */
+.tint-teal,
+.tint-sky,
+.tint-green,
+.tint-violet {
+  background: #FFFFFF;
+  border-color: #E3E7EE;
 }
 .tint-amber {
-  background: linear-gradient(150deg, #FFFBEB 0%, #FEF0C7 100%);
-  border-color: #F6D587;
+  background: #FFFDF7;
+  border-color: #EBD8AD;
 }
 .tint-red {
-  background: linear-gradient(150deg, #FFF5F5 0%, #FDE2E2 100%);
-  border-color: #F5B8B8;
-}
-.tint-violet {
-  background: linear-gradient(150deg, #F5F3FF 0%, #EAE4FD 100%);
-  border-color: #CFC3F6;
+  background: #FFF9F9;
+  border-color: #F0CECE;
 }
 
 .panel-header {
-  background: linear-gradient(90deg, rgba(232, 245, 247, 0.82) 0%, rgba(238, 244, 251, 0.82) 60%, rgba(242, 240, 252, 0.82) 100%);
-  border-bottom: 1px solid rgba(190, 212, 226, 0.9);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
-}
-
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .panel-header {
-    background: #EBF4F8;
-  }
+  background: #FFFFFF;
+  border-bottom: 1px solid #E3E7EE;
 }
 
 .sidebar-surface {
-  background: linear-gradient(180deg, #E6F4F4 0%, #ECF2F9 52%, #F1EFFA 100%);
-  border-right: 1px solid rgba(190, 212, 226, 0.9);
-  box-shadow: 2px 0 20px rgba(15, 23, 42, 0.045);
+  background: #FAFBFD;
+  border-right: 1px solid #E3E7EE;
 }
 
-/* Softly tinted table headers and row hover across all pages */
+/* Quiet cool-gray table headers and subtle neutral hover */
 table thead tr {
-  background: linear-gradient(180deg, #E4EFF6 0%, #DCEAF3 100%);
+  background: #F5F7FA;
 }
 
 table tbody tr:hover {
-  background: linear-gradient(90deg, rgba(204, 251, 241, 0.34) 0%, rgba(219, 234, 254, 0.25) 100%);
+  background: #F8FAFC;
 }
 
 /* Form controls & buttons inside components layer so Tailwind utilities (hidden, lg:hidden, etc.) always win */
@@ -246,29 +217,26 @@ table tbody tr:hover {
 }
 }
 
-/* Status alert strips with crisp left accent bar */
+/* Restrained left-accent status strips (desaturated for long-shift eye comfort) */
 .alert-critical {
-  background: linear-gradient(135deg, #FEF2F2 0%, #FFF7F7 100%);
-  border: 1px solid #FECACA;
-  border-left: 4px solid #DC2626;
-  color: #991B1B;
-  box-shadow: 0 4px 14px -4px rgba(220, 38, 38, 0.12);
+  background: #FDF4F4;
+  border: 1px solid #F1CFCF;
+  border-left: 3px solid #C22E2E;
+  color: #8E1F1F;
 }
 
 .alert-warning {
-  background: linear-gradient(135deg, #FFFBEB 0%, #FFFDF5 100%);
-  border: 1px solid #FDE68A;
-  border-left: 4px solid #D97706;
-  color: #92400E;
-  box-shadow: 0 4px 14px -4px rgba(217, 119, 6, 0.10);
+  background: #FFFBF2;
+  border: 1px solid #EFE0B9;
+  border-left: 3px solid #B45309;
+  color: #854D0E;
 }
 
 .alert-healthy {
-  background: linear-gradient(135deg, #F0FDF4 0%, #F7FEFA 100%);
-  border: 1px solid #BBF7D0;
-  border-left: 4px solid #16A34A;
-  color: #166534;
-  box-shadow: 0 4px 14px -4px rgba(22, 163, 74, 0.10);
+  background: #F4FBF7;
+  border: 1px solid #CAEBD6;
+  border-left: 3px solid #047857;
+  color: #065F46;
 }
 
 /* Shimmer loading skeleton */
@@ -452,9 +420,9 @@ table tbody tr:hover {
 }
 
 .card-hover:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 20px -4px rgba(15, 118, 110, 0.09), 0 2px 6px rgba(15, 23, 42, 0.04);
-  border-color: #B7CDD8;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 10px -2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.04);
+  border-color: #CBD2DC;
 }
 
 .btn-primary:active:not(:disabled),

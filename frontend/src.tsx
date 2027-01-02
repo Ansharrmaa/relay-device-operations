@@ -949,10 +949,10 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
             type="button"
             aria-current={active ? 'page' : undefined}
             onClick={() => navigate(p)}
-            className={`relative w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150 cursor-pointer ${
+            className={`relative w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors duration-150 cursor-pointer ${
               active
-                ? 'bg-gradient-to-r from-[#F0FDFA] to-white text-[#0F766E] font-semibold border border-[#99F6E4]/80 shadow-xs'
-                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
+                ? 'bg-[#F0F4F4] text-[#0F766E] font-semibold border border-[#D8E5E3]'
+                : 'text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] border border-transparent'
             }`}
           >
             {active && <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-[#0F766E]" aria-hidden="true" />}
