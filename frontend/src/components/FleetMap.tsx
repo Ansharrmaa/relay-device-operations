@@ -115,10 +115,15 @@ export function FleetMap({ devices, now, openByDevice, selectedDevice = '', onSe
       <div className="relative w-full max-w-[380px] aspect-[380/392]">
         <svg viewBox="0 0 380 392" className="w-full h-full block overflow-visible" role="img" aria-label="Regional India fleet status map">
           <defs>
+            <linearGradient id="oceanGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#E4F2F8" />
+              <stop offset="55%" stopColor="#EBF4F9" />
+              <stop offset="100%" stopColor="#EDEBFB" />
+            </linearGradient>
             <linearGradient id="indiaLandGrad" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stopColor="#ECFEFF" />
-              <stop offset="45%" stopColor="#F0FDFA" />
-              <stop offset="100%" stopColor="#E2E8F0" />
+              <stop offset="0%" stopColor="#CCFBF1" />
+              <stop offset="48%" stopColor="#F0FDFA" />
+              <stop offset="100%" stopColor="#DBEAFE" />
             </linearGradient>
             <filter id="landShadow" x="-8%" y="-6%" width="118%" height="118%">
               <feDropShadow dx="0" dy="4" stdDeviation="5" floodColor="#0F172A" floodOpacity="0.08" />
@@ -128,8 +133,8 @@ export function FleetMap({ devices, now, openByDevice, selectedDevice = '', onSe
             </pattern>
           </defs>
 
-          {/* Subtle ocean backdrop & graticule */}
-          <rect x="6" y="6" width="368" height="380" rx="16" fill="#F8FAFC" stroke="#E2E8F0" strokeWidth="1" />
+          {/* Soft tinted ocean backdrop & graticule */}
+          <rect x="6" y="6" width="368" height="380" rx="16" fill="url(#oceanGrad)" stroke="#C5DAE6" strokeWidth="1" />
           <rect x="6" y="6" width="368" height="380" rx="16" fill="url(#mapGridDots)" />
 
           {/* Subtle latitude guides */}

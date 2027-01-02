@@ -86,6 +86,7 @@ export function KpiCard({
   sublabel,
   accentDot,
   pulseDot = false,
+  tint,
   valueClass = 'text-slate-900',
   className = ''
 }: {
@@ -94,11 +95,13 @@ export function KpiCard({
   sublabel?: string
   accentDot?: PillTone
   pulseDot?: boolean
+  tint?: 'teal' | 'sky' | 'green' | 'amber' | 'red' | 'violet'
   valueClass?: string
   className?: string
 }) {
+  const tintCls = tint ? `tint-${tint}` : ''
   return (
-    <article className={`card card-hover rounded-xl p-4 flex flex-col justify-between min-w-0 ${className}`}>
+    <article className={`card card-hover rounded-xl p-4 flex flex-col justify-between min-w-0 ${tintCls} ${className}`}>
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-slate-600 truncate">{label}</span>
         {accentDot && (

@@ -261,15 +261,16 @@ export function OverviewPage({
         </div>
       </section>
 
-      {/* 2. Executive KPI row */}
+      {/* 2. Executive KPI row with soft pastel bento tints */}
       <section aria-label="Fleet KPIs" className="stagger-grid grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <KpiCard label="Registered" value={data.devices.length} sublabel="across sites" accentDot="neutral" />
+        <KpiCard label="Registered" value={data.devices.length} sublabel="across sites" accentDot="teal" tint="sky" />
         <KpiCard
           label="Online rate"
           value={`${onlinePct}%`}
           sublabel={`${counts.online} of ${data.devices.length} reporting`}
           accentDot={counts.online > 0 ? 'green' : 'neutral'}
           pulseDot={counts.online > 0}
+          tint={counts.online > 0 ? 'green' : 'violet'}
           valueClass={counts.online > 0 ? 'text-[#15803D]' : 'text-slate-900'}
         />
         <KpiCard
@@ -278,6 +279,7 @@ export function OverviewPage({
           sublabel={`${counts.offline} offline · ${counts.neverSeen} never`}
           accentDot={counts.offline > 0 ? 'red' : counts.neverSeen > 0 ? 'amber' : 'neutral'}
           pulseDot={counts.offline > 0}
+          tint={counts.offline > 0 ? 'red' : counts.neverSeen > 0 ? 'amber' : 'sky'}
           valueClass={counts.offline > 0 ? 'text-[#B91C1C]' : 'text-slate-900'}
         />
         <KpiCard
@@ -286,6 +288,7 @@ export function OverviewPage({
           sublabel="awaiting owner"
           accentDot={data.open > 0 ? 'red' : 'neutral'}
           pulseDot={data.open > 0}
+          tint={data.open > 0 ? 'red' : 'green'}
           valueClass={data.open > 0 ? 'text-[#B91C1C]' : 'text-slate-900'}
         />
         <KpiCard
@@ -293,6 +296,7 @@ export function OverviewPage({
           value={data.ack}
           sublabel="in progress"
           accentDot={data.ack > 0 ? 'amber' : 'neutral'}
+          tint="amber"
           valueClass={data.ack > 0 ? 'text-[#B45309]' : 'text-slate-900'}
         />
         <KpiCard
@@ -300,6 +304,7 @@ export function OverviewPage({
           value={data.recent}
           sublabel={`${data.health.waiting} queued · ${data.health.failed} failed`}
           accentDot="teal"
+          tint="teal"
           valueClass="text-[#0F766E]"
         />
       </section>
@@ -353,17 +358,17 @@ export function OverviewPage({
               </div>
             </div>
             <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
-              <div className="card-subtle rounded-lg py-2 px-1">
+              <div className="tint-sky rounded-lg border py-2 px-1">
                 <p className="font-display text-lg font-semibold text-slate-900">{ruleBreakdown.threshold}</p>
-                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Threshold</p>
+                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-600">Threshold</p>
               </div>
-              <div className="card-subtle rounded-lg py-2 px-1">
+              <div className="tint-red rounded-lg border py-2 px-1">
                 <p className="font-display text-lg font-semibold text-slate-900">{ruleBreakdown.smoke}</p>
-                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Smoke</p>
+                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-600">Smoke</p>
               </div>
-              <div className="card-subtle rounded-lg py-2 px-1">
+              <div className="tint-amber rounded-lg border py-2 px-1">
                 <p className="font-display text-lg font-semibold text-slate-900">{ruleBreakdown.inactivity}</p>
-                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Inactivity</p>
+                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-600">Inactivity</p>
               </div>
             </div>
             <p className="text-xs text-slate-500">{ruleBreakdown.enabled} enabled of {ruleBreakdown.total} configured rules</p>
