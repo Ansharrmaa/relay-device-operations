@@ -12,9 +12,10 @@ interface HealthPageProps {
   busy: boolean
   onToggleReceiver: () => void
   onGoToAdmin: () => void
+  onOpenIncident: (incidentId: number) => void
 }
 
-export function HealthPage({ health, admin, isStrictAdmin, authEnabled, live, busy, onToggleReceiver, onGoToAdmin }: HealthPageProps) {
+export function HealthPage({ health, admin, isStrictAdmin, authEnabled, live, busy, onToggleReceiver, onGoToAdmin, onOpenIncident }: HealthPageProps) {
   const maxPending = health.maxPending || 5000
   const queuePct = Math.min(100, Math.round((health.waiting / Math.max(1, maxPending)) * 100))
 
@@ -103,7 +104,11 @@ export function HealthPage({ health, admin, isStrictAdmin, authEnabled, live, bu
               <tbody className="divide-y divide-[#E2E8F0] text-sm">
                 {health.deliveries.map(n => (
                   <tr key={n.incident} className="hover:bg-slate-50/80">
-                    <td className="px-5 py-3 font-medium text-slate-900 tabular-nums">#{n.incident}</td>
+                    <td className="px-5 py-3 font-medium tabular-nums">
+                      <button type="button" className="font-semibold text-[#0F766E] hover:underline cursor-pointer" onClick={() => onOpenIncident(n.incident)}>
+                        #{n.incident} →
+                      </button>
+                    </td>
                     <td className="px-4 py-3 text-slate-700">{n.recipient}</td>
                     <td className="px-4 py-3"><StatusPill label={n.status} tone={statusToneForDelivery(n.status)} /></td>
                     <td className="px-4 py-3 text-xs text-slate-600 tabular-nums">{n.attempts}</td>
@@ -138,7 +143,11 @@ export function HealthPage({ health, admin, isStrictAdmin, authEnabled, live, bu
                 <tbody className="divide-y divide-[#E2E8F0] text-sm">
                   {health.inbox.map(m => (
                     <tr key={m.incident} className="hover:bg-slate-50/80">
-                      <td className="px-5 py-3 font-medium text-slate-900 tabular-nums">Incident #{m.incident}</td>
+                      <td className="px-5 py-3 font-medium tabular-nums">
+                        <button type="button" className="font-semibold text-[#0F766E] hover:underline cursor-pointer" onClick={() => onOpenIncident(m.incident)}>
+                          Incident #{m.incident} →
+                        </button>
+                      </td>
                       <td className="px-4 py-3 text-slate-700">{m.recipient}</td>
                       <td className="px-5 py-3 text-right text-xs text-[#15803D] font-medium tabular-nums">{formatTime(m.received)}</td>
                     </tr>

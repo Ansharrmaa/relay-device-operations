@@ -154,7 +154,13 @@ export function EventsPage({
           </div>
         </div>
 
-        {result && filtered.length === 0 ? (
+        {!result ? (
+          <div className="p-5 space-y-2.5" role="status" aria-label="Loading events">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="h-11 rounded-lg shimmer" />
+            ))}
+          </div>
+        ) : filtered.length === 0 ? (
           <div className="p-5"><EmptyState title="No readings match this selection" description="Adjust filters or send a new reading." /></div>
         ) : (
           <div className="overflow-x-auto">

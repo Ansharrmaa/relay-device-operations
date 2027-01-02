@@ -82,7 +82,7 @@ function ProfileDialog({
         ))}
       </ul>
       <p className="text-xs text-slate-500">
-        Accounts are configured via environment variables in this local prototype. Database-backed users, password updates, and SSO are planned for production.
+        Accounts are configured via environment variables in this deployment. Database-backed users, password updates, and SSO are planned for production.
       </p>
       {session.enabled && (
         <button type="button" className="btn-secondary !min-h-[36px] !text-xs" onClick={onLogout}>
@@ -261,6 +261,7 @@ function DeviceAdminPanel({
   const [devNotice, setDevNotice] = useState('')
   const [issuedKey, setIssuedKey] = useState<{ deviceId: string; key: string } | null>(null)
   const [busyKey, setBusyKey] = useState('')
+  const [confirmRotateId, setConfirmRotateId] = useState<string | null>(null)
 
   async function register(e: React.FormEvent) {
     e.preventDefault()
@@ -275,7 +276,7 @@ function DeviceAdminPanel({
   }
 
   async function rotate(deviceId: string) {
-    setBusyKey(`rotate:${deviceId}`); setDevError(''); setDevNotice(''); setIssuedKey(null)
+    setBusyKey(`rotate:${deviceId}`); setConfirmRotateId(null); setDevError(''); setDevNotice(''); setIssuedKey(null)
     try {
       const res = await request(`/devices/${encodeURIComponent(deviceId)}/rotate-key`, {})
       setIssuedKey({ deviceId: res.deviceId, key: res.deviceKey })
@@ -310,11 +311,11 @@ function DeviceAdminPanel({
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="grid gap-1 text-xs font-semibold text-slate-700">
             Device ID
-            <input className="relay-input" placeholder="e.g. D4" pattern="[a-zA-Z0-9_-]{1,40}" maxLength={40} value={newId} onChange={e => setNewId(e.target.value)} required />
+            <input className="relay-input" placeholder="e.g. D10" pattern="[a-zA-Z0-9_-]{1,40}" maxLength={40} value={newId} onChange={e => setNewId(e.target.value)} required />
           </label>
           <label className="grid gap-1 text-xs font-semibold text-slate-700">
             Site name
-            <input className="relay-input" placeholder="e.g. Bengaluru" maxLength={100} value={newSite} onChange={e => setNewSite(e.target.value)} required />
+            <input className="relay-input" placeholder="e.g. Kochi" maxLength={100} value={newSite} onChange={e => setNewSite(e.target.value)} required />
           </label>
         </div>
         <button className="btn-primary" disabled={!live || busyKey === 'register'}>Register device</button>
@@ -334,7 +335,20 @@ function DeviceAdminPanel({
                 <td className="px-4 py-3 font-medium text-slate-900">{d.site} · <span className="text-[#0F766E]">{d.id}</span></td>
                 <td className="px-4 py-3 text-xs text-slate-500">SHA-256 key stored in DB</td>
                 <td className="px-4 py-3 text-right">
-                  <button type="button" className="btn-secondary !min-h-[34px] !px-3 !text-xs" disabled={!live || busyKey === `rotate:${d.id}`} onClick={() => rotate(d.id)}>Rotate key</button>
+                  {confirmRotateId === d.id ? (
+                    <div className="inline-flex items-center gap-1.5 justify-end">
+                      <button type="button" className="btn-danger-outline !min-h-[32px] !px-2.5 !text-xs whitespace-nowrap" disabled={!live || busyKey === `rotate:${d.id}`} onClick={() => rotate(d.id)}>
+                        Confirm rotate
+                      </button>
+                      <button type="button" className="btn-secondary !min-h-[32px] !px-2.5 !text-xs whitespace-nowrap" onClick={() => setConfirmRotateId(null)}>
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button type="button" className="btn-secondary !min-h-[34px] !px-3 !text-xs whitespace-nowrap" disabled={!live || busyKey === `rotate:${d.id}`} onClick={() => setConfirmRotateId(d.id)}>
+                      Rotate key
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}
@@ -1038,11 +1052,16 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
               <button
                 type="button"
                 onClick={() => setPaletteOpen(true)}
-                className="btn-secondary !min-h-[34px] !px-2.5 !text-xs hidden md:inline-flex items-center gap-2 text-slate-600"
+                aria-label="Quick jump search"
+                className="btn-secondary !min-h-[34px] !px-2.5 !text-xs inline-flex items-center gap-2 text-slate-600"
                 title="Quick jump (Ctrl+K)"
               >
-                <span>Search</span>
-                <kbd className="rounded border border-[#CBD5E1] bg-slate-50 px-1 py-0 text-[10px] font-semibold text-slate-500">Ctrl K</kbd>
+                <svg className="h-3.5 w-3.5 md:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.5-3.5" strokeLinecap="round" />
+                </svg>
+                <span className="hidden md:inline">Search</span>
+                <kbd className="hidden md:inline rounded border border-[#CBD5E1] bg-slate-50 px-1 py-0 text-[10px] font-semibold text-slate-500">Ctrl K</kbd>
               </button>
 
               <button
@@ -1304,6 +1323,7 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
                   busy={busy}
                   onToggleReceiver={() => command('/demo/receiver?enabled=' + !data.health.receiver, {}, 'POST', data.health.receiver ? 'Demo inbox paused' : 'Demo inbox restored')}
                   onGoToAdmin={() => navigate('Admin')}
+                  onOpenIncident={incId => { navigate('Incidents'); inspect(incId) }}
                 />
               )}
 

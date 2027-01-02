@@ -329,8 +329,9 @@ export function RulesPage({ rules, devices, admin, live, busy, draft, onEdit, on
       </section>
 
       {!admin && (
-        <div role="status" className="alert-warning rounded-xl px-4 py-3 text-sm">
-          Only administrators can change rules.
+        <div role="status" className="card-subtle rounded-xl px-4 py-2.5 text-xs text-slate-600 flex items-center gap-2">
+          <StatusPill label="Read-only" tone="neutral" dot={false} className="!py-0 !text-[10px]" />
+          <span>Only administrators can create, enable, disable, or edit alerting rules.</span>
         </div>
       )}
 
@@ -363,9 +364,11 @@ export function RulesPage({ rules, devices, admin, live, busy, draft, onEdit, on
               <option value="INACTIVITY">Inactivity</option>
             </select>
           </div>
-          <button type="button" className="btn-primary shrink-0 self-start lg:self-center" disabled={!admin || !live || busy} onClick={() => onEdit({})}>
-            + New rule
-          </button>
+          {admin && (
+            <button type="button" className="btn-primary shrink-0 self-start lg:self-center" disabled={!live || busy} onClick={() => onEdit({})}>
+              + New rule
+            </button>
+          )}
         </div>
 
         {filtered.length === 0 ? (
@@ -406,11 +409,13 @@ export function RulesPage({ rules, devices, admin, live, busy, draft, onEdit, on
                       <div className="flex justify-end gap-1.5 flex-wrap">
                         <button type="button" className="btn-secondary !min-h-[32px] !px-2.5 !text-xs" onClick={() => setHistoryRule(r)}>History</button>
                         {admin && (
-                          <button type="button" className="btn-secondary !min-h-[32px] !px-2.5 !text-xs" disabled={!live || busy} onClick={() => toggleEnabled(r)}>
-                            {r.enabled ? 'Disable' : 'Enable'}
-                          </button>
+                          <>
+                            <button type="button" className="btn-secondary !min-h-[32px] !px-2.5 !text-xs" disabled={!live || busy} onClick={() => toggleEnabled(r)}>
+                              {r.enabled ? 'Disable' : 'Enable'}
+                            </button>
+                            <button type="button" className="btn-secondary !min-h-[32px] !px-2.5 !text-xs" disabled={!live || busy} onClick={() => onEdit(r)}>Edit</button>
+                          </>
                         )}
-                        <button type="button" className="btn-secondary !min-h-[32px] !px-2.5 !text-xs" disabled={!admin || !live || busy} onClick={() => onEdit(r)}>Edit</button>
                       </div>
                     </td>
                   </tr>

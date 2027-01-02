@@ -413,7 +413,13 @@ export function IncidentDetailsPage({
           </div>
         )}
 
-        {!incidents.length && result ? (
+        {!result ? (
+          <div className="p-5 space-y-2.5" role="status" aria-label="Loading incidents">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="h-11 rounded-lg shimmer" />
+            ))}
+          </div>
+        ) : !incidents.length ? (
           <div className="p-5"><EmptyState title="No incidents for this view" description="Try changing the state or site filter." /></div>
         ) : (
           <div className="overflow-x-auto">
