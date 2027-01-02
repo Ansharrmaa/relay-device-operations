@@ -39,7 +39,7 @@ public class Api {
     private static final int MAX_INACTIVITY_SECONDS = 365 * 24 * 60 * 60;
     private static final long SSE_TIMEOUT_MS = 120_000L;
     private static final long CHANGE_LOG_RETENTION_MS = 24L * 60 * 60 * 1000;
-    private static final long OVERVIEW_CACHE_TTL_MS = 300L;
+    private static final long OVERVIEW_CACHE_TTL_MS = 2000L;
 
     private final JdbcTemplate db;
     private final TransactionTemplate tx;

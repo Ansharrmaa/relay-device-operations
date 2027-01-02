@@ -608,6 +608,9 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
   const soundRef = useRef(soundEnabled)
   const browserAlertsRef = useRef(browserAlertsEnabled)
   const seq = useRef(0)
+  const loadInFlight = useRef(false)
+  const loadQueued = useRef(false)
+  const lastSessionCheck = useRef(0)
 
   useEffect(() => { pausedRef.current = paused }, [paused])
   useEffect(() => { soundRef.current = soundEnabled; try { window.localStorage.setItem('relay.alertSound', soundEnabled ? '1' : '0') } catch {} }, [soundEnabled])
@@ -640,7 +643,12 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
     window.setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 3500)
   }
 
-  async function load() {
+  async function load(force = false) {
+    if (loadInFlight.current && force !== true) {
+      loadQueued.current = true
+      return
+    }
+    loadInFlight.current = true
     const n = ++seq.current
     try {
       const snapshot = await request<OverviewSnapshot>('/overview')
@@ -668,6 +676,12 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
       update(snapshot); online(true); setSseUp(connected.current)
     } catch {
       if (n === seq.current) { online(false); setSseUp(false) }
+    } finally {
+      loadInFlight.current = false
+      if (loadQueued.current && !pausedRef.current) {
+        loadQueued.current = false
+        void load()
+      }
     }
   }
 
@@ -725,7 +739,9 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
     }
     s.onerror = () => {
       connected.current = false; setSseUp(false)
-      if (session.enabled) {
+      const nowMs = Date.now()
+      if (session.enabled && nowMs - lastSessionCheck.current > 15_000) {
+        lastSessionCheck.current = nowMs
         request<Session>('/auth/session')
           .then(res => { if (!res?.role) window.dispatchEvent(new Event('session-expired')) })
           .catch(() => {})
@@ -1092,7 +1108,7 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
             </div>
           )}
 
-          {!live && <StaleBanner hasData={!!data} onRetry={load} />}
+          {!live && <StaleBanner hasData={!!data} onRetry={() => load(true)} />}
           {error && <ErrorBanner message={error} />}
           {history && live && historyError && <ErrorBanner message={`Could not refresh the list. ${historyError}`} />}
           {history && live && detailError && (
