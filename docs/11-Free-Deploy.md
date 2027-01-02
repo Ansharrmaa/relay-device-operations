@@ -7,8 +7,9 @@ Deploy Relay for **$0/month with no credit card** using three free tiers:
 3. **Frontend dashboard:** [Vercel](https://vercel.com/) (free static Vite build + `/api/*` same-origin proxy rewrite)
 
 > **Heads-up on free-tier trade-offs**
-> - Render's free web service sleeps after **15 minutes of inactivity**; the first request wakes it up in ~30–60 seconds.
+> - Render's free web service sleeps after **15 minutes of inactivity**; the first request wakes it up in ~30–60 seconds. Adding a free **UptimeRobot** `HEAD` monitor on `/actuator/health/liveness` every 5–10 minutes keeps it awake 24/7 within Render's 750 free monthly hours without spending TiDB Request Units.
 > - Vercel proxy rewrites close long-lived SSE streams after short timeouts; Relay **automatically falls back to 5-second HTTP polling** (`● Connected · polling`), so updates continue seamlessly.
+> - **Region tip:** Co-locate Render and TiDB in the same region (for example both in **Singapore / `ap-southeast-1`**) to avoid cross-ocean TLS latency (~1–1.5s fresh loads vs ~5–6s across Oregon→Singapore).
 > - TiDB Cloud Starter uses distributed SQL on the MySQL wire protocol. Relay's `GET_LOCK('relay_schema_migrate', 15)`, `RELEASE_LOCK()`, `ROW_NUMBER()`, and `DELETE ... LIMIT` are compatible with TiDB; verify startup logs on first boot.
 
 ---
@@ -69,7 +70,7 @@ Assign one unique 40-character value each to:
 
 ## Step 4 — Deploy Frontend on Vercel
 
-1. Edit [frontend/vercel.json](../frontend/vercel.json) and replace `REPLACE_WITH_YOUR_RENDER_URL.onrender.com` with your real Render hostname, then commit and push to `main`.
+1. Edit [frontend/vercel.json](../frontend/vercel.json) so its `/api/:path*` destination points to your real Render hostname (currently wired to `https://relay-backend-yqd6.onrender.com`), then commit and push to `main`.
 2. Sign in to [vercel.com](https://vercel.com/) → **Add New Project** → import `Ansharrmaa/relay-device-operations`.
 3. Configure:
    - **Root Directory:** `frontend`
