@@ -942,7 +942,7 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
   )
 
   return (
-    <div className="min-h-screen flex bg-[#F4F7FA]">
+    <div className="min-h-screen flex">
       {/* Desktop fixed left sidebar */}
       <aside className="hidden lg:flex lg:w-[244px] lg:shrink-0 lg:flex-col lg:sticky lg:top-0 lg:h-screen sidebar-surface">
         <div className="flex items-center gap-2.5 px-5 py-4 border-b border-[#E2E8F0]">

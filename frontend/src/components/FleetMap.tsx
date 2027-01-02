@@ -244,8 +244,8 @@ export function FleetMap({ devices, now, openByDevice, selectedDevice = '', onSe
             className="chart-tooltip pointer-events-none absolute z-20 w-44 rounded-xl p-2.5 text-xs"
             style={{
               left: hovered.spec.x > 190
-                ? `${Math.max(3, (hovered.spec.x / 380) * 100 - 48)}%`
-                : `${Math.min(51, (hovered.spec.x / 380) * 100 + 5)}%`,
+                ? `${Math.max(3, (hovered.spec.x / 380) * 100 - 50)}%`
+                : `${Math.min(50, (hovered.spec.x / 380) * 100 + 9)}%`,
               top: `${Math.max(3, Math.min(72, (hovered.spec.y / 392) * 100 - 12))}%`
             }}
           >

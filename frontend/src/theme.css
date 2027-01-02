@@ -19,7 +19,7 @@
 
 @layer base {
   html {
-    background-color: #F4F7FA;
+    background-color: #EEF3F6;
     color: #0F172A;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
@@ -31,9 +31,10 @@
     min-height: 100vh;
     overflow-x: hidden;
     background:
-      radial-gradient(900px 420px at 14% -8%, rgba(20, 184, 166, 0.11), transparent 62%),
-      radial-gradient(760px 360px at 88% -6%, rgba(56, 189, 248, 0.09), transparent 60%),
-      #F4F7FA;
+      radial-gradient(980px 520px at 10% -6%, rgba(153, 246, 228, 0.28), transparent 62%),
+      radial-gradient(880px 480px at 92% 0%, rgba(191, 219, 254, 0.26), transparent 60%),
+      radial-gradient(760px 460px at 72% 96%, rgba(254, 243, 199, 0.22), transparent 64%),
+      linear-gradient(180deg, #EDF3F7 0%, #EFF4F6 55%, #EEF2F5 100%);
     background-attachment: fixed;
     color: #0F172A;
   }
@@ -56,38 +57,47 @@
   }
 }
 
-/* Crisp layered light enterprise surfaces */
+/* Softly shaded layered enterprise surfaces */
 .card {
-  background: #FFFFFF;
-  border: 1px solid rgba(226, 232, 240, 0.95);
+  background: linear-gradient(180deg, #FFFFFF 0%, #F9FCFD 100%);
+  border: 1px solid #D7E3EC;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.8),
-    0 1px 2px rgba(15, 23, 42, 0.04),
-    0 4px 12px -2px rgba(15, 23, 42, 0.035);
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(15, 23, 42, 0.045),
+    0 6px 18px -6px rgba(15, 118, 110, 0.06);
 }
 
 .card-subtle {
-  background: linear-gradient(180deg, #F8FAFC 0%, #F4F7FA 100%);
-  border: 1px solid #E2E8F0;
+  background: linear-gradient(180deg, #F1F6F9 0%, #EBF2F6 100%);
+  border: 1px solid #D4E1EA;
 }
 
 .panel-header {
-  background: rgba(255, 255, 255, 0.86);
-  border-bottom: 1px solid rgba(226, 232, 240, 0.9);
+  background: rgba(244, 249, 251, 0.86);
+  border-bottom: 1px solid #D7E3EC;
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .panel-header {
-    background: #FFFFFF;
+    background: #F4F9FB;
   }
 }
 
 .sidebar-surface {
-  background: linear-gradient(180deg, #FFFFFF 0%, #FBFCFE 100%);
-  border-right: 1px solid rgba(226, 232, 240, 0.95);
-  box-shadow: 1px 0 12px rgba(15, 23, 42, 0.025);
+  background: linear-gradient(180deg, #F4F9FB 0%, #ECF3F7 65%, #EEF4F6 100%);
+  border-right: 1px solid #D7E3EC;
+  box-shadow: 1px 0 16px rgba(15, 23, 42, 0.03);
+}
+
+/* Softly tinted table headers and row hover across all pages */
+table thead tr {
+  background: linear-gradient(180deg, #F0F6F9 0%, #EBF2F6 100%);
+}
+
+table tbody tr:hover {
+  background-color: rgba(240, 253, 250, 0.65);
 }
 
 /* Form controls & buttons inside components layer so Tailwind utilities (hidden, lg:hidden, etc.) always win */
@@ -414,8 +424,8 @@
 
 .card-hover:hover {
   transform: translateY(-2px);
-  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.06), 0 2px 4px rgba(15, 23, 42, 0.03);
-  border-color: #CBD5E1;
+  box-shadow: 0 8px 20px -4px rgba(15, 118, 110, 0.09), 0 2px 6px rgba(15, 23, 42, 0.04);
+  border-color: #B7CDD8;
 }
 
 .btn-primary:active:not(:disabled),
