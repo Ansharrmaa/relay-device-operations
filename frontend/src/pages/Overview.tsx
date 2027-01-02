@@ -136,6 +136,14 @@ export function OverviewPage({
     return map
   }, [activeIncidents])
 
+  const openByDeviceAll = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const i of data.incidents) {
+      if (i.state !== 'RESOLVED') map.set(i.device, (map.get(i.device) || 0) + 1)
+    }
+    return map
+  }, [data.incidents])
+
   const filteredDevices = useMemo(() => {
     const q = search.trim().toLowerCase()
     const rows = data.devices.filter(d => {
@@ -398,7 +406,8 @@ export function OverviewPage({
           <FleetMap
             devices={data.devices}
             now={data.now}
-            openByDevice={openByDevice}
+            openByDevice={openByDeviceAll}
+            selectedDevice={selectedDevice}
             onSelectDevice={dev => setPeekDeviceId(dev.id)}
           />
         </Card>
