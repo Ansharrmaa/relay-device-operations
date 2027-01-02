@@ -69,6 +69,18 @@ export function isCriticalIncident(inc: IncidentRow): boolean {
   return inc.metric === 'smoke_detected' || name.includes('smoke') || name.includes('runaway')
 }
 
+export function incidentSeverity(inc: IncidentRow): 'CRITICAL' | 'WARNING' | 'INFO' {
+  if (isCriticalIncident(inc)) return 'CRITICAL'
+  if (inc.kind === 'INACTIVITY') return 'INFO'
+  const name = (inc.name || '').toLowerCase()
+  if (name.includes('silence') || name.includes('offline') || name.includes('contact')) return 'INFO'
+  return 'WARNING'
+}
+
+export function severityTone(sev: 'CRITICAL' | 'WARNING' | 'INFO'): 'red' | 'amber' | 'neutral' {
+  return sev === 'CRITICAL' ? 'red' : sev === 'WARNING' ? 'amber' : 'neutral'
+}
+
 let audioCtx: AudioContext | null = null
 
 export function playAlertChime(critical: boolean) {

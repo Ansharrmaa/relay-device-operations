@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './src/theme.css'
 import type {
+  AdminAuditRow,
+  AdminMetrics,
+  DeviceKeyMeta,
   FailedJobRow,
   IncidentRow,
   OverviewSnapshot,
@@ -16,6 +19,8 @@ import {
   API_BASE,
   ROLE_PERMS,
   TIMEZONE,
+  formatAge,
+  formatDateTime,
   formatTime,
   request,
   setCsrfToken
@@ -246,13 +251,196 @@ function RecoveryPanel({
   )
 }
 
+function formatUptime(sec: number): string {
+  if (!sec || sec < 0) return '—'
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  const s = Math.floor(sec % 60)
+  if (h > 0) return `${h}h ${m}m`
+  if (m > 0) return `${m}m ${s}s`
+  return `${s}s`
+}
+
+function AdminMetricsPanel({ live, tick }: { live: boolean; tick: number }) {
+  const [metrics, setMetrics] = useState<AdminMetrics | null>(null)
+  const [metricsError, setMetricsError] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  async function loadMetrics() {
+    setLoading(true); setMetricsError('')
+    try {
+      const m = await request<AdminMetrics>('/operations/metrics')
+      setMetrics(m)
+    } catch (err) {
+      setMetricsError((err as Error).message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { loadMetrics() }, [tick])
+
+  const totalRejected = metrics ? metrics.rejectedOverload + metrics.rejectedRateLimit : 0
+  const workerStale = metrics ? metrics.workerLastRunAgeMs > 15_000 : false
+
+  const cards = metrics
+    ? [
+        { label: 'Events accepted', value: metrics.accepted.toLocaleString(), sub: 'Since JVM start', tone: 'text-slate-900' },
+        { label: 'Duplicates deduped', value: metrics.duplicate.toLocaleString(), sub: 'Idempotent 200 OK', tone: 'text-slate-900' },
+        {
+          label: '429 rejections',
+          value: totalRejected.toLocaleString(),
+          sub: `${metrics.rejectedOverload} overload · ${metrics.rejectedRateLimit} rate limit`,
+          tone: totalRejected > 0 ? 'text-[#B45309]' : 'text-slate-900'
+        },
+        {
+          label: 'Queue pending',
+          value: metrics.queuePending.toLocaleString(),
+          sub: 'Awaiting worker claim',
+          tone: metrics.queuePending > 100 ? 'text-[#B45309]' : 'text-slate-900'
+        },
+        {
+          label: 'Worker age',
+          value: formatAge(metrics.workerLastRunAgeMs),
+          sub: workerStale ? 'Above 15s threshold' : 'Active poll loop',
+          tone: workerStale ? 'text-[#B91C1C]' : 'text-[#0F766E]'
+        },
+        {
+          label: 'HikariCP pool',
+          value: `${metrics.hikariActive} / ${metrics.hikariMax}`,
+          sub: `${metrics.hikariIdle} idle connections`,
+          tone: metrics.hikariMax > 0 && metrics.hikariActive >= metrics.hikariMax ? 'text-[#B91C1C]' : 'text-slate-900'
+        }
+      ]
+    : []
+
+  return (
+    <Card className="p-4 sm:p-5 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="font-display text-base font-semibold text-slate-900">Platform metrics</h3>
+          <p className="text-xs text-slate-500">
+            Live Micrometer counters &amp; pool gauges via <code>/api/v1/operations/metrics</code>
+            {metrics ? ` · Uptime ${formatUptime(metrics.uptimeSeconds)}` : ''}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn-secondary !min-h-[34px] !px-3 !text-xs whitespace-nowrap"
+          disabled={!live || loading}
+          onClick={loadMetrics}
+        >
+          {loading ? 'Refreshing…' : 'Refresh metrics'}
+        </button>
+      </div>
+      {metricsError && <ErrorBanner message={metricsError} />}
+      {!metrics && !metricsError ? (
+        <LoadingSkeleton rows={2} />
+      ) : metrics ? (
+        <div className="grid gap-3 grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+          {cards.map(c => (
+            <div key={c.label} className="rounded-xl border border-[#E3E7EE] bg-[#FAFBFD] px-3.5 py-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{c.label}</p>
+              <p className={`mt-1 font-display text-xl font-semibold tabular-nums ${c.tone}`}>{c.value}</p>
+              <p className="mt-0.5 text-[11px] text-slate-500 truncate" title={c.sub}>{c.sub}</p>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </Card>
+  )
+}
+
+function AdminAuditPanel({ live, tick }: { live: boolean; tick: number }) {
+  const [rows, setRows] = useState<AdminAuditRow[] | null>(null)
+  const [auditError, setAuditError] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  async function loadAudit() {
+    setLoading(true); setAuditError('')
+    try {
+      const data = await request<AdminAuditRow[]>('/operations/audit?limit=30')
+      setRows(data)
+    } catch (err) {
+      setAuditError((err as Error).message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { loadAudit() }, [tick])
+
+  const actionTone = (action: string) => {
+    if (action === 'DEVICE_DISABLED') return 'amber' as const
+    if (action === 'KEY_ROTATED') return 'teal' as const
+    if (action === 'DEVICE_ENABLED' || action === 'DEVICE_REGISTERED') return 'green' as const
+    return 'neutral' as const
+  }
+
+  return (
+    <Card className="p-4 sm:p-5 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="font-display text-base font-semibold text-slate-900">Platform audit log</h3>
+          <p className="text-xs text-slate-500">Tracks device onboarding, key rotations, enable/disable toggles, and rule changes.</p>
+        </div>
+        <button
+          type="button"
+          className="btn-secondary !min-h-[34px] !px-3 !text-xs whitespace-nowrap"
+          disabled={!live || loading}
+          onClick={loadAudit}
+        >
+          {loading ? 'Refreshing…' : 'Refresh audit'}
+        </button>
+      </div>
+      {auditError && <ErrorBanner message={auditError} />}
+      {!rows && !auditError ? (
+        <LoadingSkeleton rows={3} />
+      ) : rows && rows.length === 0 ? (
+        <EmptyState title="No admin changes recorded yet" description="Registering devices, rotating keys, toggling access, or editing rules will appear here." />
+      ) : rows ? (
+        <div className="overflow-x-auto rounded-xl border border-[#E3E7EE]">
+          <table className="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 border-b border-[#E3E7EE]">
+                <th className="px-4 py-2.5">Action</th>
+                <th className="px-4 py-2.5">Entity</th>
+                <th className="px-4 py-2.5">Actor</th>
+                <th className="px-4 py-2.5">Summary</th>
+                <th className="px-4 py-2.5 text-right">Time</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E3E7EE]">
+              {rows.map(row => (
+                <tr key={row.id} className="hover:bg-slate-50/80">
+                  <td className="px-4 py-2.5 whitespace-nowrap">
+                    <StatusPill label={row.action.replace(/_/g, ' ')} tone={actionTone(row.action)} dot={false} className="!text-[10px]" />
+                  </td>
+                  <td className="px-4 py-2.5 text-xs font-medium text-slate-700 whitespace-nowrap">
+                    {row.entity_type} · <span className="text-[#0F766E]">{row.entity_id}</span>
+                  </td>
+                  <td className="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap">{row.actor}</td>
+                  <td className="px-4 py-2.5 text-xs text-slate-700 min-w-[200px]">{row.summary}</td>
+                  <td className="px-4 py-2.5 text-xs text-slate-500 text-right tabular-nums whitespace-nowrap">{formatDateTime(row.created)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+    </Card>
+  )
+}
+
 function DeviceAdminPanel({
   devices,
   live,
+  tick,
   onChanged
 }: {
   devices: { id: string; site: string }[]
   live: boolean
+  tick: number
   onChanged: () => void
 }) {
   const [newId, setNewId] = useState('')
@@ -262,6 +450,18 @@ function DeviceAdminPanel({
   const [issuedKey, setIssuedKey] = useState<{ deviceId: string; key: string } | null>(null)
   const [busyKey, setBusyKey] = useState('')
   const [confirmRotateId, setConfirmRotateId] = useState<string | null>(null)
+  const [keyMeta, setKeyMeta] = useState<Record<string, DeviceKeyMeta>>({})
+
+  async function loadKeyMeta() {
+    try {
+      const list = await request<DeviceKeyMeta[]>('/devices/keys')
+      const map: Record<string, DeviceKeyMeta> = {}
+      for (const row of list) map[row.device] = row
+      setKeyMeta(map)
+    } catch {}
+  }
+
+  useEffect(() => { loadKeyMeta() }, [tick, devices.length])
 
   async function register(e: React.FormEvent) {
     e.preventDefault()
@@ -270,7 +470,9 @@ function DeviceAdminPanel({
       const res = await request('/devices', { id: newId.trim(), site: newSite.trim() })
       setIssuedKey({ deviceId: res.deviceId, key: res.deviceKey })
       setDevNotice(`Registered device ${res.deviceId} (${res.site}).`)
-      setNewId(''); setNewSite(''); onChanged()
+      setNewId(''); setNewSite('')
+      await loadKeyMeta()
+      onChanged()
     } catch (err) { setDevError((err as Error).message) }
     finally { setBusyKey('') }
   }
@@ -281,6 +483,19 @@ function DeviceAdminPanel({
       const res = await request(`/devices/${encodeURIComponent(deviceId)}/rotate-key`, {})
       setIssuedKey({ deviceId: res.deviceId, key: res.deviceKey })
       setDevNotice(`Rotated device key for ${res.deviceId}. Old key is now rejected.`)
+      await loadKeyMeta()
+      onChanged()
+    } catch (err) { setDevError((err as Error).message) }
+    finally { setBusyKey('') }
+  }
+
+  async function toggleEnabled(deviceId: string, nextEnabled: boolean) {
+    setBusyKey(`toggle:${deviceId}`); setConfirmRotateId(null); setDevError(''); setDevNotice('')
+    try {
+      await request(`/devices/${encodeURIComponent(deviceId)}/enabled`, { enabled: nextEnabled })
+      setDevNotice(nextEnabled ? `Enabled credentials for ${deviceId}.` : `Disabled credentials for ${deviceId}. History is preserved.`)
+      await loadKeyMeta()
+      onChanged()
     } catch (err) { setDevError((err as Error).message) }
     finally { setBusyKey('') }
   }
@@ -288,8 +503,8 @@ function DeviceAdminPanel({
   return (
     <Card className="p-4 sm:p-5 space-y-4">
       <div>
-        <h3 className="font-display text-base font-semibold text-slate-900">Device onboarding & key rotation</h3>
-        <p className="text-xs text-slate-500">Keys are SHA-256 hashed in MySQL and rotated with zero restart.</p>
+        <h3 className="font-display text-base font-semibold text-slate-900">Device onboarding &amp; key rotation</h3>
+        <p className="text-xs text-slate-500">Keys are SHA-256 hashed in MySQL, toggled without deleting history, and rotated with zero restart.</p>
       </div>
       {devError && <ErrorBanner message={devError} />}
       {devNotice && <div role="status" className="alert-healthy rounded-xl px-4 py-2.5 text-sm">{devNotice}</div>}
@@ -320,38 +535,69 @@ function DeviceAdminPanel({
         </div>
         <button className="btn-primary" disabled={!live || busyKey === 'register'}>Register device</button>
       </form>
-      <div className="overflow-x-auto rounded-xl border border-[#E2E8F0]">
+      <div className="overflow-x-auto rounded-xl border border-[#E3E7EE]">
         <table className="w-full text-left border-collapse text-sm">
           <thead>
-            <tr className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 border-b border-[#E2E8F0]">
+            <tr className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 border-b border-[#E3E7EE]">
               <th className="px-4 py-2.5">Site · Device</th>
-              <th className="px-4 py-2.5">Credential store</th>
-              <th className="px-4 py-2.5 text-right">Action</th>
+              <th className="px-4 py-2.5">Key status</th>
+              <th className="px-4 py-2.5">Last rotated</th>
+              <th className="px-4 py-2.5 text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#E2E8F0]">
-            {devices.map(d => (
-              <tr key={d.id} className="hover:bg-slate-50/80">
-                <td className="px-4 py-3 font-medium text-slate-900">{d.site} · <span className="text-[#0F766E]">{d.id}</span></td>
-                <td className="px-4 py-3 text-xs text-slate-500">SHA-256 key stored in DB</td>
-                <td className="px-4 py-3 text-right">
-                  {confirmRotateId === d.id ? (
-                    <div className="inline-flex items-center gap-1.5 justify-end">
-                      <button type="button" className="btn-danger-outline !min-h-[32px] !px-2.5 !text-xs whitespace-nowrap" disabled={!live || busyKey === `rotate:${d.id}`} onClick={() => rotate(d.id)}>
-                        Confirm rotate
-                      </button>
-                      <button type="button" className="btn-secondary !min-h-[32px] !px-2.5 !text-xs whitespace-nowrap" onClick={() => setConfirmRotateId(null)}>
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <button type="button" className="btn-secondary !min-h-[34px] !px-3 !text-xs whitespace-nowrap" disabled={!live || busyKey === `rotate:${d.id}`} onClick={() => setConfirmRotateId(d.id)}>
-                      Rotate key
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
+          <tbody className="divide-y divide-[#E3E7EE]">
+            {devices.map(d => {
+              const meta = keyMeta[d.id]
+              const hasKey = meta ? meta.enabled !== null : false
+              const isEnabled = meta?.enabled !== null && Boolean(meta?.enabled)
+              return (
+                <tr key={d.id} className="hover:bg-slate-50/80">
+                  <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">{d.site} · <span className="text-[#0F766E]">{d.id}</span></td>
+                  <td className="px-4 py-3 whitespace-nowrap">
+                    {!meta ? (
+                      <span className="text-xs text-slate-400">—</span>
+                    ) : !hasKey ? (
+                      <StatusPill label="No DB key" tone="amber" dot={false} className="!text-[10px]" />
+                    ) : isEnabled ? (
+                      <StatusPill label="Enabled" tone="green" dot={false} className="!text-[10px]" />
+                    ) : (
+                      <StatusPill label="Disabled" tone="neutral" dot={false} className="!text-[10px]" />
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                    {meta?.rotated ? formatDateTime(meta.rotated) : '—'}
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    {confirmRotateId === d.id ? (
+                      <div className="inline-flex items-center gap-1.5 justify-end">
+                        <button type="button" className="btn-danger-outline !min-h-[32px] !px-2.5 !text-xs whitespace-nowrap" disabled={!live || busyKey === `rotate:${d.id}`} onClick={() => rotate(d.id)}>
+                          Confirm rotate
+                        </button>
+                        <button type="button" className="btn-secondary !min-h-[32px] !px-2.5 !text-xs whitespace-nowrap" onClick={() => setConfirmRotateId(null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5 justify-end">
+                        {hasKey && (
+                          <button
+                            type="button"
+                            className="btn-secondary !min-h-[34px] !px-3 !text-xs whitespace-nowrap"
+                            disabled={!live || busyKey === `toggle:${d.id}`}
+                            onClick={() => toggleEnabled(d.id, !isEnabled)}
+                          >
+                            {isEnabled ? 'Disable' : 'Enable'}
+                          </button>
+                        )}
+                        <button type="button" className="btn-secondary !min-h-[34px] !px-3 !text-xs whitespace-nowrap" disabled={!live || busyKey === `rotate:${d.id}`} onClick={() => setConfirmRotateId(d.id)}>
+                          Rotate key
+                        </button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>
@@ -1329,10 +1575,12 @@ function App({ session, logout, message }: { session: Session; logout: () => voi
 
               {page === 'Admin' && isStrictAdmin && (
                 <div className="space-y-5 page-enter">
-                  <DeviceAdminPanel devices={data.devices} live={live} onChanged={() => { bumpHistory(t => t + 1); load() }} />
+                  <AdminMetricsPanel live={live} tick={historyTick} />
+                  <DeviceAdminPanel devices={data.devices} live={live} tick={historyTick} onChanged={() => { bumpHistory(t => t + 1); load() }} />
                   <Card className="p-4 sm:p-5">
                     <RecoveryPanel receiver={!!data.health.receiver} live={live} tick={historyTick} onChanged={() => { bumpHistory(t => t + 1); load() }} />
                   </Card>
+                  <AdminAuditPanel live={live} tick={historyTick} />
                 </div>
               )}
             </>

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import type { IncidentDetail, IncidentRow, NotificationRow, PageResult } from '../types'
 import { formatDateTime, formatTime, formatValue, resolutionWarning } from '../api'
-import { exportCsv, exportJson, exportTimestamp, formatDuration } from '../utils'
+import { exportCsv, exportJson, exportTimestamp, formatDuration, incidentSeverity, severityTone } from '../utils'
 import { Card, EmptyState, FilterChip, KpiCard, StatusPill, statusToneForDelivery, statusToneForIncident } from '../components/ui'
 
 interface IncidentDetailsPageProps {
@@ -64,6 +64,8 @@ export function IncidentDetailsPage({
   const [checkedIds, setCheckedIds] = useState<Set<number>>(new Set())
   const [bulkNote, setBulkNote] = useState('')
   const [bulkBusy, setBulkBusy] = useState(false)
+  const [reportWindow, setReportWindow] = useState<'7d' | '30d' | 'all'>('all')
+  const [activeOnly, setActiveOnly] = useState(false)
 
   // Drop stale selections if incidents reload or change state
   useEffect(() => {
@@ -78,11 +80,16 @@ export function IncidentDetailsPage({
   const selected = selectedId !== undefined && detail?.incident?.id === selectedId ? detail.incident : undefined
 
   const analytics = useMemo(() => {
+    const cutoff = reportWindow === '7d' ? now - 7 * 86_400_000 : reportWindow === '30d' ? now - 30 * 86_400_000 : null
+    const scoped = cutoff == null ? allIncidents : allIncidents.filter(i => i.opened >= cutoff)
     const ackDurs: number[] = []
     const resDurs: number[] = []
     const byDevice = new Map<string, number>()
-    for (const inc of allIncidents) {
+    let openInRange = 0, ackInRange = 0
+    for (const inc of scoped) {
       byDevice.set(inc.device, (byDevice.get(inc.device) || 0) + 1)
+      if (inc.state === 'OPEN') openInRange++
+      else if (inc.state === 'ACKNOWLEDGED') ackInRange++
       if (inc.acknowledged && inc.opened && inc.acknowledged >= inc.opened) {
         ackDurs.push(inc.acknowledged - inc.opened)
       }
@@ -97,12 +104,19 @@ export function IncidentDetailsPage({
       mttr: mean(resDurs),
       ackSamples: ackDurs.length,
       resSamples: resDurs.length,
-      total: allIncidents.length,
+      openInRange,
+      ackInRange,
+      total: scoped.length,
       topDevices
     }
-  }, [allIncidents])
+  }, [allIncidents, reportWindow, now])
 
-  const actionableRows = useMemo(() => incidents.filter(i => i.state !== 'RESOLVED'), [incidents])
+  const displayedIncidents = useMemo(
+    () => activeOnly ? incidents.filter(i => i.state !== 'RESOLVED') : incidents,
+    [incidents, activeOnly]
+  )
+
+  const actionableRows = useMemo(() => displayedIncidents.filter(i => i.state !== 'RESOLVED'), [displayedIncidents])
   const selectedRows = useMemo(() => actionableRows.filter(i => checkedIds.has(i.id)), [actionableRows, checkedIds])
   const openSelected = useMemo(() => selectedRows.filter(i => i.state === 'OPEN'), [selectedRows])
   const ackSelected = useMemo(() => selectedRows.filter(i => i.state === 'ACKNOWLEDGED'), [selectedRows])
@@ -198,6 +212,7 @@ export function IncidentDetailsPage({
               <div className="flex flex-wrap items-center gap-2">
                 <b className="font-display text-xl font-semibold text-slate-900 tabular-nums">#{selected.id} · {selected.name}</b>
                 <StatusPill label={selected.state} tone={statusToneForIncident(selected.state)} />
+                <StatusPill label={incidentSeverity(selected)} tone={severityTone(incidentSeverity(selected))} dot={false} />
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 tabular-nums">
                 <button type="button" onClick={() => onOpenDevice(selected.device)} className="rounded bg-[#F0FDFA] border border-[#99F6E4] px-2 py-0.5 font-semibold text-[#0F766E] hover:bg-[#CCFBF1] cursor-pointer">
@@ -310,48 +325,74 @@ export function IncidentDetailsPage({
         </article>
       )}
 
-      {/* SRE Incident Analytics strip */}
-      <section aria-label="Incident analytics" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <KpiCard
-          label="MTTA (Ack time)"
-          value={formatDuration(analytics.mtta)}
-          sublabel={analytics.ackSamples ? `across ${analytics.ackSamples} acknowledged` : 'no ack history yet'}
-          accentDot="amber"
-        />
-        <KpiCard
-          label="MTTR (Resolve time)"
-          value={formatDuration(analytics.mttr)}
-          sublabel={analytics.resSamples ? `across ${analytics.resSamples} resolved` : 'no resolved history yet'}
-          accentDot="green"
-        />
-        <KpiCard
-          label="Active backlog"
-          value={allOpenCount + allAckCount}
-          sublabel={`${allOpenCount} open · ${allAckCount} ack · ${analytics.total} total`}
-          accentDot={allOpenCount > 0 ? 'red' : 'neutral'}
-          pulseDot={allOpenCount > 0}
-          valueClass={allOpenCount > 0 ? 'text-[#B91C1C]' : 'text-slate-900'}
-        />
-        <article className="card rounded-xl p-4 flex flex-col justify-between min-w-0">
-          <span className="text-xs font-medium text-slate-600">Top noisy devices</span>
-          {analytics.topDevices.length === 0 ? (
-            <p className="mt-2 font-display text-lg font-semibold text-slate-400">None</p>
-          ) : (
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {analytics.topDevices.map(([devId, count]) => (
+      {/* SRE Incident Analytics & Executive Summary strip */}
+      <section aria-label="Incident analytics" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Executive summary</span>
+            <div className="no-print inline-flex rounded-lg border border-[#E3E7EE] bg-white p-0.5" role="group" aria-label="Report window">
+              {(['7d', '30d', 'all'] as const).map(w => (
                 <button
-                  key={devId}
+                  key={w}
                   type="button"
-                  onClick={() => onFilterDevice(devId)}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-800 hover:border-[#0F766E] hover:bg-[#F0FDFA] hover:text-[#0F766E] cursor-pointer tabular-nums transition-colors"
+                  aria-pressed={reportWindow === w}
+                  onClick={() => setReportWindow(w)}
+                  className={`rounded-md px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer ${
+                    reportWindow === w ? 'bg-[#0F766E] text-white' : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  {devId} <span className="rounded bg-white px-1 text-[10px] text-slate-500">{count}</span>
+                  {w === 'all' ? 'All' : w}
                 </button>
               ))}
             </div>
-          )}
-          <p className="mt-1.5 text-[11px] text-slate-500">Click a device to filter queue</p>
-        </article>
+          </div>
+          <button type="button" className="no-print btn-secondary !min-h-[32px] !px-2.5 !text-xs" onClick={() => window.print()}>
+            Print / PDF report
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <KpiCard
+            label="MTTA (Ack time)"
+            value={formatDuration(analytics.mtta)}
+            sublabel={analytics.ackSamples ? `across ${analytics.ackSamples} acknowledged` : 'no ack history in window'}
+            accentDot="amber"
+          />
+          <KpiCard
+            label="MTTR (Resolve time)"
+            value={formatDuration(analytics.mttr)}
+            sublabel={analytics.resSamples ? `across ${analytics.resSamples} resolved` : 'no resolved history in window'}
+            accentDot="green"
+          />
+          <KpiCard
+            label="Active backlog"
+            value={analytics.openInRange + analytics.ackInRange}
+            sublabel={`${analytics.openInRange} open · ${analytics.ackInRange} ack · ${analytics.total} total`}
+            accentDot={analytics.openInRange > 0 ? 'red' : 'neutral'}
+            pulseDot={analytics.openInRange > 0}
+            valueClass={analytics.openInRange > 0 ? 'text-[#B91C1C]' : 'text-slate-900'}
+          />
+          <article className="card rounded-xl p-4 flex flex-col justify-between min-w-0">
+            <span className="text-xs font-medium text-slate-600">Top noisy devices</span>
+            {analytics.topDevices.length === 0 ? (
+              <p className="mt-2 font-display text-lg font-semibold text-slate-400">None</p>
+            ) : (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {analytics.topDevices.map(([devId, count]) => (
+                  <button
+                    key={devId}
+                    type="button"
+                    onClick={() => onFilterDevice(devId)}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-800 hover:border-[#0F766E] hover:bg-[#F0FDFA] hover:text-[#0F766E] cursor-pointer tabular-nums transition-colors"
+                  >
+                    {devId} <span className="rounded bg-white px-1 text-[10px] text-slate-500">{count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <p className="mt-1.5 text-[11px] text-slate-500">Click a device to filter queue</p>
+          </article>
+        </div>
       </section>
 
       {/* Incident queue table */}
@@ -371,11 +412,14 @@ export function IncidentDetailsPage({
               </button>
             </div>
           </div>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter incidents by state">
-            <FilterChip label="All" active={stateFilter === ''} onClick={() => onStateFilter('')} />
-            <FilterChip label="OPEN" active={stateFilter === 'OPEN'} count={allOpenCount} onClick={() => onStateFilter('OPEN')} />
-            <FilterChip label="ACKNOWLEDGED" active={stateFilter === 'ACKNOWLEDGED'} count={allAckCount} onClick={() => onStateFilter('ACKNOWLEDGED')} />
-            <FilterChip label="RESOLVED" active={stateFilter === 'RESOLVED'} onClick={() => onStateFilter('RESOLVED')} />
+          <div className="no-print flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter incidents by state">
+              <FilterChip label="All" active={stateFilter === '' && !activeOnly} onClick={() => { setActiveOnly(false); onStateFilter('') }} />
+              <FilterChip label="Active only" active={activeOnly} count={allOpenCount + allAckCount} onClick={() => { setActiveOnly(a => !a); onStateFilter('') }} />
+              <FilterChip label="OPEN" active={stateFilter === 'OPEN'} count={allOpenCount} onClick={() => { setActiveOnly(false); onStateFilter('OPEN') }} />
+              <FilterChip label="ACKNOWLEDGED" active={stateFilter === 'ACKNOWLEDGED'} count={allAckCount} onClick={() => { setActiveOnly(false); onStateFilter('ACKNOWLEDGED') }} />
+              <FilterChip label="RESOLVED" active={stateFilter === 'RESOLVED'} onClick={() => { setActiveOnly(false); onStateFilter('RESOLVED') }} />
+            </div>
           </div>
         </div>
 
@@ -419,15 +463,15 @@ export function IncidentDetailsPage({
               <div key={i} className="h-11 rounded-lg shimmer" />
             ))}
           </div>
-        ) : !incidents.length ? (
-          <div className="p-5"><EmptyState title="No incidents for this view" description="Try changing the state or site filter." /></div>
+        ) : !displayedIncidents.length ? (
+          <div className="p-5"><EmptyState title="No incidents for this view" description="Try changing the state, active-only, or site filter." /></div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 border-b border-[#E2E8F0]">
                   {canAct && (
-                    <th className="w-10 px-4 py-3">
+                    <th className="no-print w-10 px-4 py-3">
                       <input
                         type="checkbox"
                         aria-label="Select all active incidents"
@@ -439,23 +483,25 @@ export function IncidentDetailsPage({
                     </th>
                   )}
                   <th className="px-5 py-3">Incident</th>
+                  <th className="px-4 py-3">Severity</th>
                   <th className="px-4 py-3">Device</th>
                   <th className="px-4 py-3">State</th>
                   <th className="px-4 py-3">Delivery</th>
                   <th className="px-4 py-3">Matches</th>
                   <th className="px-4 py-3">Opened</th>
-                  <th className="px-5 py-3 text-right">Action</th>
+                  <th className="no-print px-5 py-3 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0] text-sm">
-                {incidents.map(inc => {
+                {displayedIncidents.map(inc => {
                   const isSel = inc.id === selectedId
                   const isChecked = checkedIds.has(inc.id)
                   const canCheck = canAct && inc.state !== 'RESOLVED'
+                  const sev = incidentSeverity(inc)
                   return (
                     <tr key={inc.id} className={isSel ? 'bg-[#F0FDFA]' : isChecked ? 'bg-teal-50/40' : 'hover:bg-slate-50/80'}>
                       {canAct && (
-                        <td className="px-4 py-3">
+                        <td className="no-print px-4 py-3">
                           {canCheck ? (
                             <input
                               type="checkbox"
@@ -470,6 +516,7 @@ export function IncidentDetailsPage({
                         </td>
                       )}
                       <td className="px-5 py-3 font-medium text-slate-900">#{inc.id} · {inc.name}</td>
+                      <td className="px-4 py-3"><StatusPill label={sev} tone={severityTone(sev)} dot={false} className="!py-0 !text-[10px]" /></td>
                       <td className="px-4 py-3"><span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-700">{inc.device}</span></td>
                       <td className="px-4 py-3"><StatusPill label={inc.state} tone={statusToneForIncident(inc.state)} pulse={inc.state === 'OPEN'} /></td>
                       <td className="px-4 py-3"><StatusPill label={inc.delivery || 'Imported'} tone={statusToneForDelivery(inc.delivery)} dot={false} /></td>

@@ -256,6 +256,13 @@ export function DeviceDetailsPage({
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [readingFilter, setReadingFilter] = useState<ReadingFilter>('all')
+  const [fleetQuery, setFleetQuery] = useState('')
+
+  const visibleFleet = useMemo(() => {
+    const q = fleetQuery.trim().toLowerCase()
+    if (!q) return data.devices
+    return data.devices.filter(d => d.id.toLowerCase().includes(q) || d.site.toLowerCase().includes(q))
+  }, [data.devices, fleetQuery])
 
   useEffect(() => {
     if (!activeId) return
@@ -296,10 +303,22 @@ export function DeviceDetailsPage({
   return (
     <div className="grid gap-5 xl:grid-cols-[270px_1fr] page-enter">
       {/* Left structured device list */}
-      <Card as="aside" className="p-3 h-fit xl:sticky xl:top-[76px]">
-        <p className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Fleet ({data.devices.length})</p>
-        <div className="grid gap-1.5 sm:grid-cols-2 xl:grid-cols-1">
-          {data.devices.map(d => {
+      <Card as="aside" className="p-3 h-fit xl:sticky xl:top-[76px] space-y-2">
+        <div className="px-1 space-y-2">
+          <p className="px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Fleet ({data.devices.length})</p>
+          <input
+            type="search"
+            aria-label="Search fleet devices"
+            placeholder="Search site or ID…"
+            value={fleetQuery}
+            onChange={e => setFleetQuery(e.target.value)}
+            className="relay-input !min-h-[34px] !text-xs"
+          />
+        </div>
+        <div className="grid gap-1.5 sm:grid-cols-2 xl:grid-cols-1 max-h-[60vh] overflow-y-auto">
+          {visibleFleet.length === 0 ? (
+            <p className="px-2 py-4 text-xs text-slate-500 text-center">No matching devices.</p>
+          ) : visibleFleet.map(d => {
             const dStatus = deviceStatus(d, data.now)
             const selected = d.id === activeId
             return (

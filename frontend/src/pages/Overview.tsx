@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { ConnectivityState, DeviceRow, IncidentRow, OverviewSnapshot } from '../types'
 import { deviceStatus, formatAge, formatTime, formatValue } from '../api'
+import { incidentSeverity, severityTone } from '../utils'
 import {
   BatteryBar,
   Card,
@@ -198,7 +199,12 @@ export function OverviewPage({
   const offlinePct = Math.round((counts.offline / totalDevices) * 100)
   const neverPct = Math.max(0, 100 - onlinePct - offlinePct)
 
-  const urgentIncident = activeIncidents.find(i => i.state === 'OPEN') || activeIncidents[0]
+  const urgentIncident = useMemo(() => {
+    const rank = (s: string) => s === 'CRITICAL' ? 0 : s === 'WARNING' ? 1 : 2
+    const opens = activeIncidents.filter(i => i.state === 'OPEN')
+    if (opens.length) return [...opens].sort((a, b) => rank(incidentSeverity(a)) - rank(incidentSeverity(b)))[0]
+    return activeIncidents[0]
+  }, [activeIncidents])
   const hasCritical = data.open > 0
   const hasWarning = !hasCritical && (data.ack > 0 || counts.offline > 0)
   const bannerClass = hasCritical ? 'alert-critical' : hasWarning ? 'alert-warning' : 'alert-healthy'
@@ -586,6 +592,7 @@ export function OverviewPage({
                       <span className="font-display text-sm font-semibold text-slate-900 tabular-nums">#{inc.id}</span>
                       <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-700">{inc.device}</span>
                       <StatusPill label={inc.state} tone={statusToneForIncident(inc.state)} pulse={inc.state === 'OPEN'} />
+                      <StatusPill label={incidentSeverity(inc)} tone={severityTone(incidentSeverity(inc))} dot={false} className="!py-0 !text-[10px]" />
                     </div>
                     <p className="text-sm font-medium text-slate-800 break-words">{inc.name}</p>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">

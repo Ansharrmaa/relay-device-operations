@@ -155,6 +155,37 @@ export interface OverviewSnapshot {
 }
 
 export type TimeRangeKey = '15m' | '1h' | '6h' | '24h' | 'all'
+export type SeverityTier = 'CRITICAL' | 'WARNING' | 'INFO'
+
+export interface DeviceKeyMeta {
+  device: string
+  site: string
+  enabled: boolean | null
+  rotated: number | null
+}
+
+export interface AdminMetrics {
+  accepted: number
+  duplicate: number
+  rejectedOverload: number
+  rejectedRateLimit: number
+  queuePending: number
+  workerLastRunAgeMs: number
+  hikariActive: number
+  hikariIdle: number
+  hikariMax: number
+  uptimeSeconds: number
+}
+
+export interface AdminAuditRow {
+  id: number
+  action: string
+  entity_type: string
+  entity_id: string
+  actor: string
+  summary: string
+  created: number
+}
 
 export interface PageResult<T> {
   items: T[]

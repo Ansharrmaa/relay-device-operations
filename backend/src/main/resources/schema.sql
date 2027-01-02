@@ -63,3 +63,9 @@ CREATE TABLE IF NOT EXISTS retry_audit(
  actor varchar(120) NOT NULL,note varchar(300) NOT NULL,requested bigint NOT NULL,
  INDEX idx_retry_job(queue,job_id,id)
 ) DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS admin_audit(
+ id bigint AUTO_INCREMENT PRIMARY KEY,
+ action varchar(40) NOT NULL,entity_type varchar(24) NOT NULL,entity_id varchar(64) NOT NULL,
+ actor varchar(120) NOT NULL,summary varchar(300) NOT NULL,created bigint NOT NULL,
+ INDEX idx_admin_audit_id(id)
+) DEFAULT CHARSET=utf8mb4;

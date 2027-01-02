@@ -205,8 +205,9 @@ class Access {
                 .accessDeniedHandler((req,res,ex)->fail(mapper,res,403,"Permission or CSRF check failed.")))
             .authorizeHttpRequests(auth->{
                 auth.requestMatchers("/actuator/health/readiness","/actuator/health/liveness",AUTH+"/session").permitAll()
-                    .requestMatchers("/api/v1/operations/failures/**","/api/v1/operations/retries").hasRole("ADMIN")
-                    .requestMatchers(HttpMethod.POST,"/api/v1/devices","/api/v1/devices/*/rotate-key").hasRole("ADMIN");
+                    .requestMatchers("/api/v1/operations/failures/**","/api/v1/operations/retries","/api/v1/operations/audit","/api/v1/operations/metrics").hasRole("ADMIN")
+                    .requestMatchers(HttpMethod.GET,"/api/v1/devices/keys").hasRole("ADMIN")
+                    .requestMatchers(HttpMethod.POST,"/api/v1/devices","/api/v1/devices/*/rotate-key","/api/v1/devices/*/enabled").hasRole("ADMIN");
                 if(!enabled){
                     auth.anyRequest().permitAll();
                     return;

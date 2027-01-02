@@ -45,6 +45,7 @@ public class Api {
     private final TransactionTemplate tx;
     private final Worker worker;
     private final Access access;
+    private final MeterRegistry meters;
     private final Counter acceptedCounter;
     private final Counter duplicateCounter;
     private final Counter overloadCounter;
@@ -105,6 +106,7 @@ public class Api {
         this.db=db;
         this.tx=tx;
         this.worker=worker;
+        this.meters=meters;
         this.acceptedCounter=meters.counter("relay.events.accepted");
         this.duplicateCounter=meters.counter("relay.events.duplicate");
         this.overloadCounter=meters.counter("relay.events.rejected.overload");
@@ -272,12 +274,69 @@ public class Api {
         return ResponseEntity.ok(Map.of("eventId",s.eventId,"duplicate",true,"processingStatus",old.get("status"),"receivedAt",old.get("received")));
     }
 
+    private void recordAudit(String action,String entityType,String entityId,Principal principal,String summary){
+        String actor=principal==null?"Asha":principal.getName();
+        String clipped=summary.length()>300?summary.substring(0,300):summary;
+        db.update("INSERT INTO admin_audit(action,entity_type,entity_id,actor,summary,created) VALUES(?,?,?,?,?,?)",
+            action,entityType,entityId,actor,clipped,now());
+    }
+
+    private double gaugeValue(String name){
+        var g=meters.find(name).gauge();
+        return g==null?0:g.value();
+    }
+
+    @GetMapping("/operations/metrics")
+    Object adminMetrics(){
+        Map<String,Object> m=new LinkedHashMap<>();
+        m.put("accepted",Math.round(acceptedCounter.count()));
+        m.put("duplicate",Math.round(duplicateCounter.count()));
+        m.put("rejectedOverload",Math.round(overloadCounter.count()));
+        m.put("rejectedRateLimit",Math.round(rateLimitCounter.count()));
+        m.put("queuePending",Math.round(gaugeValue("relay.queue.pending")));
+        m.put("workerLastRunAgeMs",Math.round(gaugeValue("relay.worker.last_run_age_ms")));
+        m.put("hikariActive",Math.round(gaugeValue("hikaricp.connections.active")));
+        m.put("hikariIdle",Math.round(gaugeValue("hikaricp.connections.idle")));
+        m.put("hikariMax",Math.round(gaugeValue("hikaricp.connections.max")));
+        m.put("uptimeSeconds",Math.round(gaugeValue("process.uptime")));
+        return m;
+    }
+
+    @GetMapping("/operations/audit")
+    Object adminAudit(@RequestParam(defaultValue="30") int limit){
+        check(limit>=1 && limit<=100,"Limit must be 1 to 100");
+        return db.queryForList("SELECT id,action,entity_type,entity_id,actor,summary,created FROM admin_audit ORDER BY id DESC LIMIT ?",limit);
+    }
+
+    @GetMapping("/devices/keys")
+    Object deviceKeys(){
+        return db.queryForList("""
+            SELECT f.id device,f.site,k.enabled,k.rotated
+            FROM fleet f LEFT JOIN device_keys k ON f.id=k.device
+            ORDER BY f.id
+            """);
+    }
+
+    record DeviceToggle(@NotNull Boolean enabled){}
+
+    @PostMapping("/devices/{id}/enabled")
+    @Transactional
+    Object toggleDevice(@PathVariable String id,@Valid @RequestBody DeviceToggle body,Principal principal){
+        one("SELECT id FROM fleet WHERE id=? FOR UPDATE",id);
+        int updated=db.update("UPDATE device_keys SET enabled=? WHERE device=?",body.enabled(),id);
+        if(updated==0)throw new ResponseStatusException(HttpStatus.NOT_FOUND,"No key record for device.");
+        recordAudit(body.enabled()?"DEVICE_ENABLED":"DEVICE_DISABLED","DEVICE",id,principal,
+            (body.enabled()?"Enabled":"Disabled")+" device credentials for "+id);
+        log.info("Device key toggled id={} enabled={}",id,body.enabled());
+        return Map.of("deviceId",id,"enabled",body.enabled());
+    }
+
     record NewDevice(@NotBlank @Pattern(regexp="[a-zA-Z0-9_-]{1,40}") String id,@NotBlank @Size(max=100) String site){}
 
     @PostMapping("/devices")
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
-    Object registerDevice(@Valid @RequestBody NewDevice body){
+    Object registerDevice(@Valid @RequestBody NewDevice body,Principal principal){
         String id=body.id().trim(), site=body.site().trim();
         try{
             db.update("INSERT INTO fleet(id,site) VALUES(?,?)",id,site);
@@ -287,6 +346,7 @@ public class Api {
         String key=UUID.randomUUID().toString().replace("-","")+UUID.randomUUID().toString().replace("-","").substring(0,8);
         db.update("INSERT INTO device_keys(device,key_hash,enabled,rotated) VALUES(?,?,true,?)",
             id,Access.sha256Hex(key),now());
+        recordAudit("DEVICE_REGISTERED","DEVICE",id,principal,"Registered device "+id+" ("+site+")");
         worker.change("device.updated",id);
         invalidateOverview();
         log.info("Registered device id={} site={}",id,site);
@@ -295,11 +355,12 @@ public class Api {
 
     @PostMapping("/devices/{id}/rotate-key")
     @Transactional
-    Object rotateKey(@PathVariable String id){
+    Object rotateKey(@PathVariable String id,Principal principal){
         one("SELECT id FROM fleet WHERE id=? FOR UPDATE",id);
         String key=UUID.randomUUID().toString().replace("-","")+UUID.randomUUID().toString().replace("-","").substring(0,8);
         db.update("INSERT INTO device_keys(device,key_hash,enabled,rotated) VALUES(?,?,true,?) ON DUPLICATE KEY UPDATE key_hash=?,enabled=true,rotated=?",
             id,Access.sha256Hex(key),now(),Access.sha256Hex(key),now());
+        recordAudit("KEY_ROTATED","DEVICE",id,principal,"Rotated SHA-256 device key for "+id);
         log.info("Rotated device key id={}",id);
         return Map.of("deviceId",id,"deviceKey",key,"rotatedAt",now());
     }
@@ -322,19 +383,23 @@ public class Api {
     @PostMapping("/rules")
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
-    Object create(@Valid @RequestBody Rule r){
+    Object create(@Valid @RequestBody Rule r,Principal principal){
         long id=insertReturningId("INSERT INTO rules(created) VALUES(?)",now());
-        return save(id,1,r);
+        Object saved=save(id,1,r);
+        recordAudit("RULE_CREATED","RULE",String.valueOf(id),principal,"Created rule '"+r.name().trim()+"' ("+r.kind()+")");
+        return saved;
     }
     @PatchMapping("/rules/{id}")
     @Transactional
-    Object edit(@PathVariable long id,@Valid @RequestBody Rule r){
+    Object edit(@PathVariable long id,@Valid @RequestBody Rule r,Principal principal){
         check(r.expectedVersion!=null,"expectedVersion is required");
         one("SELECT id FROM rules WHERE id=? FOR UPDATE",id);
         var current=one("SELECT version FROM rule_versions WHERE rule_id=? AND ends IS NULL FOR UPDATE",id);
         if(!current.get("version").equals(r.expectedVersion))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Rule changed. Reload before editing.");
-        return save(id,r.expectedVersion+1,r);
+        Object saved=save(id,r.expectedVersion+1,r);
+        recordAudit("RULE_UPDATED","RULE",String.valueOf(id),principal,"Updated rule '"+r.name().trim()+"' to v"+(r.expectedVersion+1)+" ("+(r.enabled()?"enabled":"disabled")+")");
+        return saved;
     }
     Object save(long id,int version,Rule r){
         String target=r.targetDeviceId==null||r.targetDeviceId.isBlank()?null:r.targetDeviceId.trim();
